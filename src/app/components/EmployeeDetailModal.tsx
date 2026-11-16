@@ -262,7 +262,6 @@ export default function EmployeeDetailModal({ employee, onClose }: EmployeeDetai
             <div><p className="text-xs sm:text-sm text-slate-600 mb-1">Shift</p><p className="text-sm sm:text-base font-medium text-slate-900">{employee.workShift || '-'}</p></div>
             <div><p className="text-xs sm:text-sm text-slate-600 mb-1">OT</p><p className="text-sm sm:text-base font-medium text-slate-900">{employee.otShift || '-'}</p></div>
             <div><p className="text-xs sm:text-sm text-slate-600 mb-1">Offday</p><p className="text-sm sm:text-base font-medium text-slate-900">{employee.offDay || '-'}</p></div>
-            <div><p className="text-xs sm:text-sm text-slate-600 mb-1">Normal OT Pay</p><p className="text-sm sm:text-base font-medium text-slate-900">{employee.normalOtMonthlyTarget == null || Number.isNaN(Number(employee.normalOtMonthlyTarget)) ? '-' : `RM ${Number(employee.normalOtMonthlyTarget).toFixed(2)}`}</p></div>
             <div>
               <p className="text-xs sm:text-sm text-slate-600 mb-1">Bank</p>
               <p className="text-sm sm:text-base font-medium text-slate-900">{employee.bankName}</p>

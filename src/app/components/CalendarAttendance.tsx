@@ -26,7 +26,7 @@ const STATE_NAMES: Record<string, string> = {
 };
 
 export default function CalendarAttendance({ month, onChangeMonth, selectedBranch = 'ALL' }: CalendarAttendanceProps) {
-  const { employees, branches, projects, dailyAttendance, saveDailyAttendance } = usePayroll();
+  const { employees, branches, projects, dailyAttendance, saveDailyAttendance, deleteDailyAttendance } = usePayroll();
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
   const [isMultiSelectMode, setIsMultiSelectMode] = useState(false);
   const [showModal, setShowModal] = useState(false);
@@ -363,6 +363,11 @@ export default function CalendarAttendance({ month, onChangeMonth, selectedBranc
             if (!isMultiSelectMode) {
               setSelectedDates([]);
             }
+            setShowModal(false);
+          }}
+          onDelete={(ids) => {
+            deleteDailyAttendance(ids);
+            setSelectedDates([]);
             setShowModal(false);
           }}
           onClose={() => {

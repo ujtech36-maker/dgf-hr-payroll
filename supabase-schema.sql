@@ -71,6 +71,32 @@ CREATE TABLE IF NOT EXISTS attendance (
 );
 
 -- =============================================
+-- DAILY ATTENDANCE TABLE
+-- =============================================
+-- Date-level source for the attendance calendar and employee timesheet.
+CREATE TABLE IF NOT EXISTS daily_attendance (
+  id VARCHAR(120) PRIMARY KEY,
+  employee_id UUID NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  date DATE NOT NULL,
+  day_type VARCHAR(30) NOT NULL CHECK (day_type IN ('Normal Day', 'Rest Day', 'Public Holiday')),
+  ot_hours DECIMAL(5,2) DEFAULT 0,
+  leave_type VARCHAR(30) DEFAULT 'None',
+  leave_paid BOOLEAN DEFAULT FALSE,
+  override_log TEXT,
+  duration DECIMAL(5,2),
+  has_ot BOOLEAN DEFAULT FALSE,
+  clock_in TIME,
+  clock_out TIME,
+  remarks TEXT,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  UNIQUE(employee_id, date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_attendance_employee_date ON daily_attendance(employee_id, date);
+CREATE INDEX IF NOT EXISTS idx_daily_attendance_date ON daily_attendance(date);
+
+-- =============================================
 -- ATTENDANCE CYCLES TABLE
 -- =============================================
 CREATE TABLE IF NOT EXISTS attendance_cycles (

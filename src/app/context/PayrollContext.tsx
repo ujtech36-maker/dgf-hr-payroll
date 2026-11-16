@@ -237,6 +237,7 @@ interface PayrollContextType {
   deleteProject: (id: string) => void;
   saveAttendance: (attendance: Attendance) => void;
   saveDailyAttendance: (records: DailyAttendance[]) => void;
+  deleteDailyAttendance: (ids: string[]) => void;
   getMonthlyAttendance: (employeeId: string, month: string) => Attendance;
   createAttendanceCycle: (cycle: Omit<AttendanceCycle, 'id' | 'createdDate'>) => void;
   getAttendanceCycle: (month: string, branch?: string) => AttendanceCycle | undefined;
@@ -245,6 +246,7 @@ interface PayrollContextType {
   createSingleAdvance: (employeeId: string, month: string) => void;
   approveAdvance: (employeeId: string, month: string) => void;
   payAdvance: (employeeId: string, month: string) => void;
+  markAdvanceBankFileGenerated: (employeeId: string, month: string) => void;
   deleteAdvanceRecords: (employeeIds: string[], month: string) => void;
   generatePayroll: (month: string, branchCode?: string, dryRun?: boolean) => PayrollRecord[] | void;
   finalizePayroll: (employeeId: string, month: string) => void;
@@ -810,21 +812,17 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const localBranches = localStorage.getItem('payroll_branches');
         const localProjects = localStorage.getItem('payroll_projects');
         const localPayrolls = localStorage.getItem('payroll_records');
-        const localDailyAttendance = localStorage.getItem('payroll_daily_attendance');
 
         if (localProjects) {
           setProjects(JSON.parse(localProjects));
         }
-        if (localDailyAttendance) {
-          setDailyAttendance(JSON.parse(localDailyAttendance));
-        }
-
         // Load all data from database
         const [
           dbEmployees,
           dbBranches,
           dbProjects,
           dbAttendance,
+          dbDailyAttendance,
           dbAttendanceCycles,
           dbAdvances,
           dbPayrolls,
@@ -834,6 +832,7 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
           db.fetchBranches(),
           db.fetchProjects(),
           db.fetchAttendance(),
+          db.fetchDailyAttendance(),
           db.fetchAttendanceCycles(),
           db.fetchAdvancePayments(),
           db.fetchPayrollRecords(),
@@ -923,9 +922,18 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
         } else {
           // Update state with database data, fallback to localStorage then initial data
           if (dbEmployees.length > 0) {
-            setEmployees(dbEmployees);
+            const employeesWithSchedules = dbEmployees.map(employee => {
+              const workShift = employee.workShift || '07:00-15:00';
+              const otShift = employee.otShift || (workShift === '19:00-03:00' ? '03:00-07:00' : '15:00-19:00');
+              if (employee.workShift === workShift && employee.otShift === otShift) return employee;
+              db.updateEmployee(employee.id, { workShift, otShift }).catch(err => {
+                console.error('Failed to apply default employee schedule:', err);
+              });
+              return { ...employee, workShift, otShift };
+            });
+            setEmployees(employeesWithSchedules);
             // Backup to localStorage
-            localStorage.setItem('payroll_employees', JSON.stringify(dbEmployees));
+            localStorage.setItem('payroll_employees', JSON.stringify(employeesWithSchedules));
           } else {
             // Try to load from localStorage backup
             const localEmployees = localStorage.getItem('payroll_employees');
@@ -965,6 +973,15 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
             console.log('%c⚠️ No attendance records in database - starting fresh', 'color: #f59e0b;');
           }
 
+          if (dbDailyAttendance.length > 0) {
+            setDailyAttendance(dbDailyAttendance);
+            localStorage.setItem('payroll_daily_attendance', JSON.stringify(dbDailyAttendance));
+          } else if (dbEmployees.length > 0) {
+            // Supabase is authoritative. Do not restore deleted browser-local records.
+            setDailyAttendance([]);
+            localStorage.removeItem('payroll_daily_attendance');
+          }
+
           if (dbAttendanceCycles.length > 0) {
             setAttendanceCycles(dbAttendanceCycles);
           } else if (dbEmployees.length > 0) {
@@ -1002,13 +1019,6 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
               console.log('%c⚠️ No payroll records in database - starting fresh', 'color: #f59e0b;');
             }
           }
-
-          // USER REQUESTED: OVERRIDE DB AND FORCE DEFAULTS ON REFRESH
-          console.log('%c⚠️ FORCING DEFAULTS: User requested to ignore DB for Attendance, Advances, and Payrolls', 'color: #ef4444; font-weight: bold;');
-          setAttendance(initialAttendance);
-          setAdvances(initialAdvances);
-          setPayrolls(initialPayrolls);
-          setAttendanceCycles(initialAttendanceCycles);
 
           if (dbSettings) setSettings(dbSettings);
 
@@ -1101,7 +1111,7 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (success) {
           console.log('✅ Employee saved to database:', employeeWithDate.fullName);
         } else {
-          console.warn('⚠️ Database save failed, using localStorage backup');
+          console.error('❌ Database save failed for employee:', employeeWithDate.fullName);
         }
       })
       .catch(err => {
@@ -1380,6 +1390,11 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setDailyAttendance(mergedDailyAttendance);
     localStorage.setItem('payroll_daily_attendance', JSON.stringify(mergedDailyAttendance));
 
+    // Persist the date-level records in Supabase so another device can load them.
+    db.saveDailyAttendance(records).catch(err => {
+      console.error('Failed to save daily attendance to database:', err);
+    });
+
     const affectedKeys = new Set(records.map(record => `${record.employeeId}|${record.date.slice(0, 7)}`));
     const syncedMonthlyAttendance = Array.from(affectedKeys).map(key => {
       const [employeeId, month] = key.split('|');
@@ -1455,6 +1470,26 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }
     });
+  };
+
+  const deleteDailyAttendance = (ids: string[]) => {
+    if (ids.length === 0) return;
+
+    const recordsToDelete = dailyAttendance.filter(record => ids.includes(record.id));
+    const remainingDailyAttendance = dailyAttendance.filter(record => !ids.includes(record.id));
+
+    setDailyAttendance(remainingDailyAttendance);
+    localStorage.setItem('payroll_daily_attendance', JSON.stringify(remainingDailyAttendance));
+    db.deleteDailyAttendance(ids).catch(err => {
+      console.error('Failed to delete daily attendance from database:', err);
+    });
+
+    const affectedKeys = new Set(recordsToDelete.map(record => `${record.employeeId}|${record.date.slice(0, 7)}`));
+    const syncedMonthlyAttendance = Array.from(affectedKeys).map(key => {
+      const [employeeId, month] = key.split('|');
+      return buildMonthlyAttendance(employeeId, month, remainingDailyAttendance, attendance);
+    });
+    upsertAttendanceRecords(syncedMonthlyAttendance);
   };
 
   const createAttendanceCycle = (cycleData: Omit<AttendanceCycle, 'id' | 'createdDate'>) => {
@@ -1561,137 +1596,49 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const generateAdvances = (month: string, forceRecalculate: boolean = false, employeeIds?: string[]) => {
-    let advancesToSave: AdvancePayment[] = [];
-    let attendanceToSave: Attendance[] = [];
-
-    setAdvances(prevAdvances => {
-      // Generate monthly attendance from the same daily/monthly source used by Attendance and Advance screens.
-      let monthAttendance: Attendance[] = employees.map(emp => buildMonthlyAttendance(emp.id, month));
-
-      // If specific employees are provided, ensure attendance records for them
-      if (employeeIds && employeeIds.length > 0) {
-        // For each specified employee, get or create attendance record
-        employeeIds.forEach(empId => {
-          const hasAttendance = monthAttendance.some(a => a.employeeId === empId);
-          if (!hasAttendance) {
-            // Create default attendance record for this employee
-            const newAttendance: Attendance = {
-              employeeId: empId,
-              month: month,
-              attendanceDays: 0,
-              otHours: 0,
-              restDayHours: 0,
-              publicHolidayHours: 0,
-              otReplacement: 0,
-              unpaidDays: 0,
-            };
-            monthAttendance.push(newAttendance);
-            attendanceToSave.push(newAttendance);
-          }
-        });
-        // Filter to only specified employees
-        monthAttendance = monthAttendance.filter(a => employeeIds.includes(a.employeeId));
-      }
-
-      if (forceRecalculate) {
-        // Recalculate mode: Update existing advances amounts but preserve their status
-        const updatedAdvances = monthAttendance.map(att => {
-          const existingAdvance = prevAdvances.find(a => a.employeeId === att.employeeId && a.month === month);
-          const employee = employees.find(e => e.id === att.employeeId);
-          if (!employee) return null;
-          // Skip archived employees
-          if (employee.archivedDate) return null;
-          // Skip if employee was not created yet in this month
-          if (employee.createdDate && employee.createdDate > month + '-01') return null;
-
-          let eligibility: 'Full' | 'Half' | 'None' = 'None';
-          let amount = 0;
-
-          if (att.attendanceDays >= settings.minFullAdvanceDays) {
-            eligibility = 'Full';
-            amount = settings.fullAdvance;
-          } else if (att.attendanceDays >= settings.minHalfAdvanceDays) {
-            eligibility = 'Half';
-            amount = settings.halfAdvance;
-          }
-
-          const monthDate = new Date(month + '-01');
-          const monthName = monthDate.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
-
-          // If advance exists, update it preserving status; otherwise skip in recalculate mode
-          if (existingAdvance) {
-            return {
-              employeeId: att.employeeId,
-              month,
-              attendanceRange: `1st-10th ${monthName}`,
-              eligibility,
-              amount,
-              status: existingAdvance.status, // Preserve existing status
-              paymentDate: existingAdvance.paymentDate,
-            };
-          }
-          return null;
-        }).filter(Boolean) as AdvancePayment[];
-
-        advancesToSave = updatedAdvances;
-
-        // Update advances: remove old ones for updated employees, keep others, add updated
-        const updatedEmployeeIds = updatedAdvances.map(a => a.employeeId);
-        const unchangedAdvances = prevAdvances.filter(a =>
-          a.month !== month || !updatedEmployeeIds.includes(a.employeeId)
-        );
-        return [...unchangedAdvances, ...updatedAdvances];
-      } else {
-        // Normal mode: Only create new advances with "Generated" status
-        const newAdvances = monthAttendance.map(att => {
-          // Skip if advance already exists for this employee and month
-          const existingAdvance = prevAdvances.find(a => a.employeeId === att.employeeId && a.month === month);
-          if (existingAdvance) return null;
-
-          const employee = employees.find(e => e.id === att.employeeId);
-          if (!employee) return null;
-          // Skip archived employees
-          if (employee.archivedDate) return null;
-          // Skip if employee was not created yet in this month
-          if (employee.createdDate && employee.createdDate > month + '-01') return null;
-
-          let eligibility: 'Full' | 'Half' | 'None' = 'None';
-          let amount = 0;
-
-          if (att.attendanceDays >= settings.minFullAdvanceDays) {
-            eligibility = 'Full';
-            amount = settings.fullAdvance;
-          } else if (att.attendanceDays >= settings.minHalfAdvanceDays) {
-            eligibility = 'Half';
-            amount = settings.halfAdvance;
-          }
-
-          const monthDate = new Date(month + '-01');
-          const monthName = monthDate.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
-
-          return {
-            employeeId: att.employeeId,
-            month,
-            attendanceRange: `1st-10th ${monthName}`,
-            eligibility,
-            amount,
-            status: 'Generated' as const,
-          };
-        }).filter(Boolean) as AdvancePayment[];
-
-        advancesToSave = newAdvances;
-        return [...prevAdvances, ...newAdvances];
-      }
-    });
-
-    // Save attendance records to state and database
-    if (attendanceToSave.length > 0) {
-      setAttendance(prev => [...prev, ...attendanceToSave]);
-      db.batchSaveAttendance(attendanceToSave).catch(err => {
-        console.error('Failed to save attendance to database:', err);
-      });
+    // Calculate records before updating React state so the exact same payload is persisted to Supabase.
+    let monthAttendance: Attendance[] = employees.map(emp => buildMonthlyAttendance(emp.id, month));
+    if (employeeIds && employeeIds.length > 0) {
+      monthAttendance = monthAttendance.filter(a => employeeIds.includes(a.employeeId));
     }
 
+    const currentAdvances = advances;
+    const monthDate = new Date(month + '-01');
+    const monthName = monthDate.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+    const advancesToSave = monthAttendance.map(att => {
+      const existingAdvance = currentAdvances.find(a => a.employeeId === att.employeeId && a.month === month);
+      const employee = employees.find(e => e.id === att.employeeId);
+      if (!employee || employee.archivedDate || (employee.createdDate && employee.createdDate > month + '-01')) return null;
+      if (!forceRecalculate && existingAdvance) return null;
+      if (forceRecalculate && !existingAdvance) return null;
+
+      const eligibility: 'Full' | 'Half' | 'None' = att.attendanceDays >= settings.minFullAdvanceDays
+        ? 'Full'
+        : att.attendanceDays >= settings.minHalfAdvanceDays ? 'Half' : 'None';
+      const amount = eligibility === 'Full' ? settings.fullAdvance : eligibility === 'Half' ? settings.halfAdvance : 0;
+
+      return {
+        employeeId: att.employeeId,
+        month,
+        attendanceRange: `1st-10th ${monthName}`,
+        eligibility,
+        amount,
+        status: forceRecalculate ? existingAdvance!.status : 'Generated' as const,
+        paymentDate: forceRecalculate ? existingAdvance!.paymentDate : undefined,
+      };
+    }).filter(Boolean) as AdvancePayment[];
+
+    if (forceRecalculate) {
+      const updatedEmployeeIds = advancesToSave.map(a => a.employeeId);
+      setAdvances(prev => [
+        ...prev.filter(a => a.month !== month || !updatedEmployeeIds.includes(a.employeeId)),
+        ...advancesToSave,
+      ]);
+    } else if (advancesToSave.length > 0) {
+      setAdvances(prev => [...prev, ...advancesToSave]);
+    }
+
+    // Save attendance records to state and database
     // Save advances to database
     if (advancesToSave.length > 0) {
       db.batchSaveAdvances(advancesToSave).catch(err => {
@@ -1739,15 +1686,13 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const approveAdvance = (employeeId: string, month: string) => {
-    let updatedAdvance: AdvancePayment | null = null;
+    const currentAdvance = advances.find(adv => adv.employeeId === employeeId && adv.month === month);
+    if (!currentAdvance) return;
+    const updatedAdvance: AdvancePayment = { ...currentAdvance, status: 'Approved', paymentDate: `${month}-20` };
 
-    setAdvances(prevAdvances => prevAdvances.map(adv => {
-      if (adv.employeeId === employeeId && adv.month === month) {
-        updatedAdvance = { ...adv, status: 'Approved' as const, paymentDate: `${month}-20` };
-        return updatedAdvance;
-      }
-      return adv;
-    }));
+    setAdvances(prevAdvances => prevAdvances.map(adv =>
+      adv.employeeId === employeeId && adv.month === month ? updatedAdvance : adv
+    ));
 
     // Save to database
     if (updatedAdvance) {
@@ -1758,15 +1703,13 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const payAdvance = (employeeId: string, month: string) => {
-    let updatedAdvance: AdvancePayment | null = null;
+    const currentAdvance = advances.find(adv => adv.employeeId === employeeId && adv.month === month);
+    if (!currentAdvance) return;
+    const updatedAdvance: AdvancePayment = { ...currentAdvance, status: 'Paid' };
 
-    setAdvances(prevAdvances => prevAdvances.map(adv => {
-      if (adv.employeeId === employeeId && adv.month === month) {
-        updatedAdvance = { ...adv, status: 'Paid' as const };
-        return updatedAdvance;
-      }
-      return adv;
-    }));
+    setAdvances(prevAdvances => prevAdvances.map(adv =>
+      adv.employeeId === employeeId && adv.month === month ? updatedAdvance : adv
+    ));
 
     // Save to database
     if (updatedAdvance) {
@@ -1776,12 +1719,28 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
+  const markAdvanceBankFileGenerated = (employeeId: string, month: string) => {
+    const currentAdvance = advances.find(adv => adv.employeeId === employeeId && adv.month === month);
+    if (!currentAdvance) return;
+    const updatedAdvance: AdvancePayment = { ...currentAdvance, status: 'Bank File Generated' };
+
+    setAdvances(prevAdvances => prevAdvances.map(adv =>
+      adv.employeeId === employeeId && adv.month === month ? updatedAdvance : adv
+    ));
+    db.saveAdvancePayment(updatedAdvance).catch(err => {
+      console.error('Failed to save bank-file advance status to database:', err);
+    });
+  };
+
   const deleteAdvanceRecords = (employeeIds: string[], month: string) => {
     setAdvances(prevAdvances => {
       const filtered = prevAdvances.filter(adv =>
         !(adv.month === month && employeeIds.includes(adv.employeeId))
       );
       return filtered;
+    });
+    db.deleteAdvancePayments(employeeIds, month).catch(err => {
+      console.error('Failed to delete advance records from database:', err);
     });
   };
 
@@ -2368,6 +2327,7 @@ const currentYY = currentYear % 100;
         deleteProject,
         saveAttendance,
         saveDailyAttendance,
+        deleteDailyAttendance,
         getMonthlyAttendance,
         createAttendanceCycle,
         getAttendanceCycle,
@@ -2376,6 +2336,7 @@ const currentYY = currentYear % 100;
         createSingleAdvance,
         approveAdvance,
         payAdvance,
+        markAdvanceBankFileGenerated,
         deleteAdvanceRecords,
         generatePayroll,
         finalizePayroll,

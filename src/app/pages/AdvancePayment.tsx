@@ -14,7 +14,7 @@ import BankUploadPreview from '../components/BankUploadPreview';
 import AdvancePaymentHistoryPreview from '../components/AdvancePaymentHistoryPreview';
 
 export default function AdvancePayment() {
-  const { employees, branches, attendance, advances, settings, generateAdvances, generatePayroll, createSingleAdvance, approveAdvance, deleteAdvanceRecords, getAttendanceCycle, createAttendanceCycle, getMonthlyAttendance } = usePayroll();
+  const { employees, branches, attendance, advances, payrolls, settings, generateAdvances, generatePayroll, createSingleAdvance, approveAdvance, markAdvanceBankFileGenerated, deleteAdvanceRecords, getAttendanceCycle, createAttendanceCycle, getMonthlyAttendance } = usePayroll();
   const currentYearMonth = new Date().toISOString().slice(0, 7);
   const [selectedMonth, setSelectedMonth] = useState(currentYearMonth);
   const [selectedBranch, setSelectedBranch] = useState('ALL');
@@ -38,6 +38,7 @@ export default function AdvancePayment() {
   const [needsRecalculation, setNeedsRecalculation] = useState(false);
   const [showNavigationWarning, setShowNavigationWarning] = useState(false);
   const [showRecalculatePreview, setShowRecalculatePreview] = useState(false);
+  const [pendingPayrollUpdate, setPendingPayrollUpdate] = useState<{ month: string; branch?: string } | null>(null);
   const [recalculationChanges, setRecalculationChanges] = useState<Array<{
     employeeName: string;
     employeeNo: string;
@@ -183,7 +184,8 @@ export default function AdvancePayment() {
   };
 
   const getFilteredHistoryRecords = () => {
-    const allAdvances = advances.filter(a => a.status === 'Paid' || a.status === 'Bank File Generated');
+    // Report every saved advance so history mirrors the live processing table.
+    const allAdvances = advances.filter(a => a.status !== 'Not Generated');
 
     return allAdvances
       .filter(adv => {
@@ -209,11 +211,14 @@ export default function AdvancePayment() {
           accountNumber: employee.accountNumber,
           eligibility: adv.eligibility,
           amount: adv.amount,
-          paymentDate: `20th ${new Date(adv.month + '-01').toLocaleDateString('en-MY', { month: 'short', year: 'numeric' })}`,
+          outstandingAmount: Math.max(0, adv.amount - Number(payrolls.find(p => p.employeeId === adv.employeeId && p.month === adv.month)?.advance || 0)),
+          repaymentStatus: Number(payrolls.find(p => p.employeeId === adv.employeeId && p.month === adv.month)?.advance || 0) >= adv.amount ? 'Deducted in Payroll' : adv.status === 'Generated' ? 'Pending Approval' : 'Outstanding',
+          paymentDate: adv.paymentDate || '-',
           status: adv.status === 'Paid' ? 'Paid' : adv.status,
         };
       })
-      .filter((record): record is NonNullable<typeof record> => record !== null);
+      .filter((record): record is NonNullable<typeof record> => record !== null)
+      .sort((a, b) => b.month.localeCompare(a.month) || a.employeeName.localeCompare(b.employeeName));
   };
 
   // History pagination
@@ -227,6 +232,16 @@ export default function AdvancePayment() {
   useEffect(() => {
     setHistoryCurrentPage(1);
   }, [historyFilterMonth, historyFilterEmployee, historyFilterBranch]);
+
+  // Generate payroll only after approved advance state has been committed.
+  useEffect(() => {
+    if (!pendingPayrollUpdate) return;
+    const timer = window.setTimeout(() => {
+      generatePayroll(pendingPayrollUpdate.month, pendingPayrollUpdate.branch);
+      setPendingPayrollUpdate(null);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [advances, generatePayroll, pendingPayrollUpdate]);
 
   const handlePrintHistory = () => {
     const records = getFilteredHistoryRecords();
@@ -272,6 +287,8 @@ export default function AdvancePayment() {
         <th>Account Number</th>
         <th class="text-center">Eligibility</th>
         <th class="text-right">Amount (RM)</th>
+        <th class="text-right">Outstanding (RM)</th>
+        <th class="text-center">Repayment</th>
         <th class="text-center">Payment Date</th>
         <th class="text-center">Status</th>
       </tr>
@@ -289,6 +306,8 @@ export default function AdvancePayment() {
           <td>${record.accountNumber}</td>
           <td class="text-center">${record.eligibility}</td>
           <td class="text-right">${record.amount.toFixed(2)}</td>
+          <td class="text-right">${record.outstandingAmount.toFixed(2)}</td>
+          <td class="text-center">${record.repaymentStatus}</td>
           <td class="text-center">${record.paymentDate}</td>
           <td class="text-center">${record.status}</td>
         </tr>
@@ -298,7 +317,7 @@ export default function AdvancePayment() {
       <tr style="background-color: #f5f5f5; font-weight: bold;">
         <td colspan="9" class="text-right">TOTAL AMOUNT:</td>
         <td class="text-right">RM ${totalAmount.toFixed(2)}</td>
-        <td colspan="2"></td>
+        <td colspan="4"></td>
       </tr>
     </tfoot>
   </table>
@@ -331,6 +350,8 @@ export default function AdvancePayment() {
         'Account Number': record.accountNumber,
         'Eligibility': record.eligibility,
         'Amount (RM)': record.amount.toFixed(2),
+        'Outstanding (RM)': record.outstandingAmount.toFixed(2),
+        'Repayment': record.repaymentStatus,
         'Payment Date': record.paymentDate,
         'Status': record.status,
       }))
@@ -564,9 +585,10 @@ export default function AdvancePayment() {
       }
     });
     if (approvedCount > 0) {
-      setTimeout(() => {
-        generatePayroll(selectedMonth, selectedBranch === 'ALL' ? undefined : selectedBranch);
-      }, 100);
+      setPendingPayrollUpdate({
+        month: selectedMonth,
+        branch: selectedBranch === 'ALL' ? undefined : selectedBranch,
+      });
     }
     toast.success('Advance payment approved and payroll updated successfully.');
     setShowApproveConfirm(false);
@@ -616,7 +638,7 @@ export default function AdvancePayment() {
         paymentStatus: 'Paid'
       };
 
-      adv.status = 'Bank File Generated';
+      markAdvanceBankFileGenerated(empId, selectedMonth);
       return record;
     }).filter(Boolean);
 
@@ -1047,6 +1069,8 @@ export default function AdvancePayment() {
                   <th className="px-2 py-2 text-left font-semibold text-slate-700">Account Number</th>
                   <th className="px-2 py-2 text-center font-semibold text-slate-700">Eligibility</th>
                   <th className="px-2 py-2 text-right font-semibold text-slate-700">Amount (RM)</th>
+                  <th className="px-2 py-2 text-right font-semibold text-slate-700">Outstanding (RM)</th>
+                  <th className="px-2 py-2 text-center font-semibold text-slate-700">Repayment</th>
                   <th className="px-2 py-2 text-center font-semibold text-slate-700">Payment Date</th>
                   <th className="px-2 py-2 text-center font-semibold text-slate-700">Status</th>
                 </tr>
@@ -1067,6 +1091,8 @@ export default function AdvancePayment() {
                       </span>
                     </td>
                     <td className="px-2 py-2 text-right font-semibold text-slate-900">RM {record.amount.toFixed(2)}</td>
+                    <td className="px-2 py-2 text-right font-semibold text-orange-700">RM {record.outstandingAmount.toFixed(2)}</td>
+                    <td className="px-2 py-2 text-center text-slate-600">{record.repaymentStatus}</td>
                     <td className="px-2 py-2 text-center text-slate-600">{record.paymentDate}</td>
                     <td className="px-2 py-2 text-center">
                       <span className="text-xs font-medium text-emerald-700">
@@ -1416,9 +1442,10 @@ export default function AdvancePayment() {
             warningBox="⚠️ WARNING: Once you approve this advance, you will NOT be able to edit attendance records for this employee again. This action will approve the advance payment and allow payment processing."
             onConfirm={() => {
               approveAdvance(individualApproveConfirm, selectedMonth);
-              setTimeout(() => {
-                generatePayroll(selectedMonth, selectedBranch === 'ALL' ? undefined : selectedBranch);
-              }, 100);
+              setPendingPayrollUpdate({
+                month: selectedMonth,
+                branch: selectedBranch === 'ALL' ? undefined : selectedBranch,
+              });
               toast.success(`Advance approved for ${employee.fullName}`);
               setIndividualApproveConfirm(null);
             }}
@@ -1447,7 +1474,7 @@ export default function AdvancePayment() {
               accountNumber: employee.accountNumber,
               eligibility: adv.eligibility,
               amount: adv.amount,
-              paymentDate: `20th ${new Date(adv.month + '-01').toLocaleDateString('en-MY', { month: 'short', year: 'numeric' })}`,
+              paymentDate: adv.paymentDate || '-',
               status: adv.status === 'Paid' ? 'Paid' :
                      adv.status === 'Approved' ? 'Approved for Payment' :
                      adv.status,

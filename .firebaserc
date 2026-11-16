@@ -1,7 +1,16 @@
 {
   "projects": {
+    "default": "dgf-hr-system",
     "staging": "dgf-hr-system"
   },
-  "targets": {},
+  "targets": {
+    "dgf-hr-system": {
+      "hosting": {
+        "ujtechr": [
+          "dgf-hr-system"
+        ]
+      }
+    }
+  },
   "etags": {}
 }

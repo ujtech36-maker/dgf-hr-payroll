@@ -404,10 +404,9 @@ export default function EmployeeManagement() {
   };
 
   const downloadSampleTemplate = () => {
-    const headers = ['Full Name', 'IC/Passport Number', 'Position', 'Nationality', 'Date of Join', 'Gender', 'Branch Code', 'Branch', 'Bank', 'Account Number', 'Telephone No.', 'Address', 'Basic Salary', 'Normal OT Pay', 'EPF Number', 'PERKESO Number', 'Shift', 'OT', 'Offday', 'Employment Status'];
-    const sample = ['Sample Employee', '900101-01-1234', 'Static Guard', 'Malaysian', '2026-10-01', 'Male', 'PPU-SA', 'PPU IKS Simpang Ampat', 'MBB', '1234567890', '012-3456789', 'Sample address', 1700, 1200, 'EP123456', 'SO123456', '07:00-15:00', '15:00-19:00', 'Sunday', 'Active'];
-    const notes = ['Mandatory: Full Name, Position, Branch Code, Branch, Basic Salary, and Employment Status.', 'Employee Number is generated automatically from position, nationality, and the branch running sequence.', 'Employment Status must be Active or Inactive. Salary must be numeric. Keep account and statutory numbers as text.'];
-    const sheet = XLSX.utils.aoa_to_sheet([headers, sample, [], ['Instructions'], ...notes.map(note => [note])]);
+    const headers = ['Full Name', 'IC/Passport Number', 'Position', 'Nationality', 'Date of Join', 'Gender', 'Branch Code', 'Branch', 'Bank', 'Account Number', 'Telephone No.', 'Address', 'Basic Salary', 'EPF Number', 'PERKESO Number', 'Shift', 'OT', 'Offday', 'Employment Status'];
+    const sample = ['Sample Employee', '900101-01-1234', 'Static Guard', 'Malaysian', '2026-10-01', 'Male', 'PPU-SA', 'PPU IKS Simpang Ampat', 'MBB', '1234567890', '012-3456789', 'Sample address', 1700, 'EP123456', 'SO123456', '07:00-15:00', '15:00-19:00', 'Sunday', 'Active'];
+    const sheet = XLSX.utils.aoa_to_sheet([headers, sample]);
     sheet['!cols'] = headers.map((header, index) => ({ wch: index === 1 || index === 5 ? 25 : 18 }));
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, sheet, 'Employees');
@@ -422,7 +421,7 @@ export default function EmployeeManagement() {
       try {
         const workbook = XLSX.read(e.target?.result, { type: 'array', cellText: true, cellDates: false });
         const rows = XLSX.utils.sheet_to_json<string[]>(workbook.Sheets[workbook.SheetNames[0]], { header: 1, defval: '' });
-        const requiredHeaders = ['Full Name', 'IC/Passport Number', 'Position', 'Nationality', 'Date of Join', 'Gender', 'Branch Code', 'Branch', 'Bank', 'Account Number', 'Telephone No.', 'Address', 'Basic Salary', 'Normal OT Pay', 'EPF Number', 'PERKESO Number', 'Shift', 'OT', 'Offday', 'Employment Status'];
+        const requiredHeaders = ['Full Name', 'IC/Passport Number', 'Position', 'Nationality', 'Date of Join', 'Gender', 'Branch Code', 'Branch', 'Bank', 'Account Number', 'Telephone No.', 'Address', 'Basic Salary', 'EPF Number', 'PERKESO Number', 'Shift', 'OT', 'Offday', 'Employment Status'];
         const headers = (rows[0] || []).map(value => String(value).trim());
         if (requiredHeaders.some((header, index) => headers[index] !== header)) {
           toast.error(`Invalid template. Expected columns: ${requiredHeaders.join(', ')}`);
@@ -433,7 +432,7 @@ export default function EmployeeManagement() {
         const errors: string[] = [];
         rows.slice(1).forEach((columns, index) => {
           if (!columns.some(value => String(value).trim())) return;
-          const [fullName, icNumber, position, nationality, dateOfJoin, gender, branchCode, branch, bankName, accountNumber, telephoneNumber, residentialAddress, basicSalary, normalOtMonthlyTarget, epfNumber, socsoNumber, workShift, otShift, offDay, status] = columns.map(value => String(value).trim());
+          const [fullName, icNumber, position, nationality, dateOfJoin, gender, branchCode, branch, bankName, accountNumber, telephoneNumber, residentialAddress, basicSalary, epfNumber, socsoNumber, workShift, otShift, offDay, status] = columns.map(value => String(value).trim());
           const foundBranch = branches.find(b => b.code === branchCode);
           if (!fullName || !position || !branchCode || !branch || !basicSalary || !status) {
             errors.push(`Row ${index + 2}: missing mandatory data`);
@@ -445,9 +444,11 @@ export default function EmployeeManagement() {
           }
           const guardCode = position === 'Head Guard' ? 'HG' : position === 'Mobile Guard' ? 'MG' : position === 'Supervisor' ? 'SV' : 'SG';
           const nationalityCode = nationality.toLowerCase() === 'malaysian' ? 'M' : 'I';
-          const prefix = `${guardCode}${nationalityCode}`;
-          const sequence = Math.max(0, ...employees.filter(emp => emp.branchCode === branchCode && emp.employeeNo?.startsWith(prefix)).map(emp => Number(emp.employeeNo.slice(3)) || 0), ...importedEmployees.filter(emp => emp.branchCode === branchCode && emp.employeeNo.startsWith(prefix)).map(emp => Number(emp.employeeNo.slice(3)) || 0)) + 1;
-          const newEmployee: Employee = { id: crypto.randomUUID(), employeeNo: `${prefix}${String(sequence).padStart(3, '0')}`, fullName, icNumber, position, nationality, dateOfJoin, gender, branchCode, branch, basicSalary: Number(basicSalary), bankName, accountNumber, telephoneNumber, residentialAddress, normalOtMonthlyTarget: normalOtMonthlyTarget ? Number(normalOtMonthlyTarget) : undefined, epfNumber, socsoNumber, workShift, otShift, offDay, status: status as 'Active' | 'Inactive' };
+          const stateName = foundBranch.state || foundBranch.location || '';
+          const stateCode = stateName.includes('Kuala Lumpur') ? 'K' : stateName.replace(/^W\.P\.\s*/i, '').trim().charAt(0).toUpperCase() || 'S';
+          const prefix = `${guardCode}${nationalityCode}${stateCode}`;
+          const sequence = Math.max(0, ...employees.filter(emp => emp.branchCode === branchCode && emp.employeeNo?.startsWith(prefix)).map(emp => Number(emp.employeeNo.slice(prefix.length)) || 0), ...importedEmployees.filter(emp => emp.branchCode === branchCode && emp.employeeNo.startsWith(prefix)).map(emp => Number(emp.employeeNo.slice(prefix.length)) || 0)) + 1;
+          const newEmployee: Employee = { id: crypto.randomUUID(), employeeNo: `${prefix}${String(sequence).padStart(3, '0')}`, fullName, icNumber, position, nationality, dateOfJoin, gender, branchCode, branch, basicSalary: Number(basicSalary), bankName, accountNumber, telephoneNumber, residentialAddress, epfNumber, socsoNumber, workShift: workShift || '07:00-15:00', otShift: otShift || '15:00-19:00', offDay, status: status as 'Active' | 'Inactive' };
           importedEmployees.push(newEmployee);
           addEmployee(newEmployee);
           imported++;
@@ -1080,7 +1081,7 @@ export default function EmployeeManagement() {
                 <Upload className="w-12 h-12 mx-auto mb-4 text-slate-400" />
                 <h4 className="text-sm font-medium text-slate-900 mb-2">Upload Employee Data</h4>
                 <p className="text-xs text-slate-600 mb-4">
-                  Required columns: Full Name, IC/Passport Number, Position, Nationality, Date of Join, Gender, Branch Code, Branch, Bank, Account Number, Telephone No., Address, Basic Salary, Normal OT Pay, EPF Number, PERKESO Number, Shift, OT, Offday, Employment Status. Employee Number is generated automatically.
+                  Required columns: Full Name, IC/Passport Number, Position, Nationality, Date of Join, Gender, Branch Code, Branch, Bank, Account Number, Telephone No., Address, Basic Salary, EPF Number, PERKESO Number, Shift, OT, Offday, Employment Status. Employee Number is generated automatically.
                 </p>
                 <label className="inline-block px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 cursor-pointer">
                   <input
@@ -1100,7 +1101,7 @@ export default function EmployeeManagement() {
                   Jane Smith,910202022345,Static Guard,Malaysian,2026-10-01,Female,PPU-BK,PPU HalalHub Batu Kawan,CIMB,0987654321,013-4567890,Sample address,2200,1200,EP234567,SO234567,07:00-15:00,15:00-19:00,Monday,Active
                 </code>
                 <p className="text-xs text-blue-700 mt-2">
-                  Column order: Full Name, IC/Passport Number, Position, Nationality, Date of Join, Gender, Branch Code, Branch, Bank, Account Number, Telephone No., Address, Basic Salary, Normal OT Pay, EPF Number, PERKESO Number, Shift, OT, Offday, Employment Status. Salary must be numeric and status must be Active or Inactive.
+                  Column order: Full Name, IC/Passport Number, Position, Nationality, Date of Join, Gender, Branch Code, Branch, Bank, Account Number, Telephone No., Address, Basic Salary, EPF Number, PERKESO Number, Shift, OT, Offday, Employment Status. Salary must be numeric and status must be Active or Inactive.
                 </p>
               </div>
             </div>

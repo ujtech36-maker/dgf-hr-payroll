@@ -1,5 +1,5 @@
 import { supabase, isSupabaseAvailable } from './supabase';
-import type { Employee, Branch, Attendance, AttendanceCycle, AdvancePayment, PayrollRecord, PayrollSettings, Project } from '../app/context/PayrollContext';
+import type { Employee, Branch, Attendance, AttendanceCycle, AdvancePayment, PayrollRecord, PayrollSettings, Project, DailyAttendance } from '../app/context/PayrollContext';
 
 // =============================================
 // EMPLOYEES
@@ -75,7 +75,6 @@ export async function createEmployee(employee: Employee): Promise<boolean> {
       project_id: employee.projectId || null,
       nationality: employee.nationality || null,
       state_code: employee.stateCode || null,
-      date_of_join: employee.dateOfJoin || employee.createdDate || null,
       gender: employee.gender || null,
       telephone_number: employee.telephoneNumber || null,
       residential_address: employee.residentialAddress || null,
@@ -113,7 +112,6 @@ export async function updateEmployee(id: string, updates: Partial<Employee>): Pr
   if (updates.projectId !== undefined) dbUpdates.project_id = updates.projectId; // Allow mapping string or null
   if (updates.nationality !== undefined) dbUpdates.nationality = updates.nationality;
   if (updates.stateCode !== undefined) dbUpdates.state_code = updates.stateCode;
-  if (updates.dateOfJoin !== undefined) dbUpdates.date_of_join = updates.dateOfJoin;
   if (updates.gender !== undefined) dbUpdates.gender = updates.gender;
   if (updates.telephoneNumber !== undefined) dbUpdates.telephone_number = updates.telephoneNumber;
   if (updates.residentialAddress !== undefined) dbUpdates.residential_address = updates.residentialAddress;
@@ -392,6 +390,83 @@ export async function saveAttendance(attendance: Attendance): Promise<boolean> {
 
   if (error) {
     console.error('Error saving attendance:', error);
+    return false;
+  }
+  return true;
+}
+
+// Daily attendance is the source used by the calendar and employee timesheet.
+// Keep it separate from the monthly summary so date-level edits are shared across devices.
+export async function fetchDailyAttendance(): Promise<DailyAttendance[]> {
+  if (!isSupabaseAvailable() || !supabase) return [];
+
+  const { data, error } = await supabase
+    .from('daily_attendance')
+    .select('*')
+    .order('date', { ascending: true });
+
+  if (error) {
+    console.error('Error fetching daily attendance:', error);
+    return [];
+  }
+
+  return (data || []).map((row: any) => ({
+    id: row.id,
+    employeeId: row.employee_id,
+    date: row.date,
+    dayType: row.day_type,
+    otHours: Number(row.ot_hours) || 0,
+    leaveType: row.leave_type || 'None',
+    leavePaid: Boolean(row.leave_paid),
+    overrideLog: row.override_log || undefined,
+    duration: row.duration == null ? undefined : Number(row.duration),
+    hasOT: row.has_ot == null ? undefined : Boolean(row.has_ot),
+    clockIn: row.clock_in || undefined,
+    clockOut: row.clock_out || undefined,
+    remarks: row.remarks || undefined,
+  }));
+}
+
+export async function saveDailyAttendance(records: DailyAttendance[]): Promise<boolean> {
+  if (!isSupabaseAvailable() || !supabase || records.length === 0) return false;
+
+  const dbRecords = records.map(record => ({
+    id: record.id,
+    employee_id: record.employeeId,
+    date: record.date,
+    day_type: record.dayType,
+    ot_hours: record.otHours || 0,
+    leave_type: record.leaveType || 'None',
+    leave_paid: record.leavePaid ?? false,
+    override_log: record.overrideLog || null,
+    duration: record.duration ?? null,
+    has_ot: record.hasOT ?? false,
+    clock_in: record.clockIn || null,
+    clock_out: record.clockOut || null,
+    remarks: record.remarks || null,
+  }));
+
+  const { error } = await supabase
+    .from('daily_attendance')
+    .upsert(dbRecords, { onConflict: 'id' });
+
+  if (error) {
+    console.error('Error saving daily attendance:', error);
+    return false;
+  }
+  return true;
+}
+
+export async function deleteDailyAttendance(ids: string[]): Promise<boolean> {
+  if (!isSupabaseAvailable() || !supabase || ids.length === 0) return false;
+
+  const { error } = await supabase
+    .from('daily_attendance')
+    .delete()
+    .in('id', ids);
+
+  if (error) {
+    console.error('Error deleting daily attendance:', error);
     return false;
   }
   return true;
@@ -796,6 +871,22 @@ export async function batchSaveAdvances(advances: AdvancePayment[]): Promise<boo
 
   if (error) {
     console.error('Error batch saving advances:', error);
+    return false;
+  }
+  return true;
+}
+
+export async function deleteAdvancePayments(employeeIds: string[], month: string): Promise<boolean> {
+  if (!isSupabaseAvailable() || !supabase || employeeIds.length === 0) return false;
+
+  const { error } = await supabase
+    .from('advance_payments')
+    .delete()
+    .in('employee_id', employeeIds)
+    .eq('month', month);
+
+  if (error) {
+    console.error('Error deleting advance payments:', error);
     return false;
   }
   return true;

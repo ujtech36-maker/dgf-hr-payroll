@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Save, AlertTriangle, CheckSquare, Square, CheckCircle2 } from 'lucide-react';
+import { X, Save, AlertTriangle, CheckSquare, Square, CheckCircle2, Trash2 } from 'lucide-react';
 import { usePayroll } from '../context/PayrollContext';
 import { Employee, DailyAttendance, Branch, Project } from '../context/PayrollContext';
 import { toast } from 'sonner';
@@ -27,6 +27,7 @@ interface DailyAttendanceModalProps {
   projects: Project[];
   dailyRecords: DailyAttendance[];
   onSave: (records: DailyAttendance[]) => void;
+  onDelete: (ids: string[]) => void;
   onClose: () => void;
 }
 
@@ -40,6 +41,7 @@ export default function DailyAttendanceModal({
   projects,
   dailyRecords,
   onSave,
+  onDelete,
   onClose
 }: DailyAttendanceModalProps) {
   const { settings } = usePayroll();
@@ -63,6 +65,12 @@ export default function DailyAttendanceModal({
     try {
       const holidays = JSON.parse(localStorage.getItem('gazetted_public_holidays') || '[]') as Array<{ date: string; state_codes?: string[] }>;
       if (holidays.some(holiday => holiday.date === recordDate && (!holiday.state_codes?.length || holiday.state_codes.includes('FED') || holiday.state_codes.includes(stateCode)))) return 'Public Holiday' as const;
+
+      // A state-specific holiday must not leak into employees assigned to other states.
+      // Preserve Sunday/rest-day classification when the employee is not covered.
+      if (holidays.some(holiday => holiday.date === recordDate && holiday.state_codes?.length && !holiday.state_codes.includes('FED'))) {
+        return getDayType?.(recordDate) === 'Rest Day' ? 'Rest Day' as const : 'Normal Day' as const;
+      }
     } catch { /* fall back to the calendar day type */ }
     return getDayType?.(recordDate) || primaryDayType;
   };
@@ -76,6 +84,16 @@ export default function DailyAttendanceModal({
     } catch {
       return undefined;
     }
+  };
+
+  const getEmployeeSchedule = (employeeId: string) => {
+    const employee = employees.find(item => item.id === employeeId);
+    const workShift = employee?.workShift || '07:00-15:00';
+    const otShift = employee?.otShift || (workShift === '19:00-03:00' ? '03:00-07:00' : '15:00-19:00');
+    const [clockIn = '07:00'] = workShift.split('-');
+    const [, otEnd = '19:00'] = otShift.split('-');
+    const [, shiftEnd = '15:00'] = workShift.split('-');
+    return { clockIn, clockOut: otEnd || shiftEnd };
   };
 
   const formatHolidayDetails = (holiday: GazettedHoliday) => {
@@ -95,7 +113,10 @@ export default function DailyAttendanceModal({
   // Filter employees
   const filteredEmployees = employees.filter(emp => {
     if (emp.archivedDate) return false;
-    const joinDate = emp.dateOfJoin || emp.createdDate;
+    if (!emp.projectId) return false;
+    // createdDate is the database insertion date, not the employee's join date.
+    // Only a real dateOfJoin should prevent attendance before employment begins.
+    const joinDate = emp.dateOfJoin;
     if (joinDate && joinDate > primaryDate) return false;
     
     const matchesBranch = selectedBranch === 'ALL' || emp.branchCode === selectedBranch;
@@ -107,6 +128,7 @@ export default function DailyAttendanceModal({
 
   const getRecord = (empId: string, recordDate = primaryDate): DailyAttendance => {
     const recordDayType = getEmployeeDayType(empId, recordDate);
+    const schedule = getEmployeeSchedule(empId);
     // Check local edits first
     if (edits[empId]) {
       const record = {
@@ -115,10 +137,11 @@ export default function DailyAttendanceModal({
         date: recordDate,
         dayType: recordDayType,
         otHours: 0,
-        clockIn: '07:00',
-        clockOut: '15:00',
+        clockIn: schedule.clockIn,
+        clockOut: schedule.clockOut,
         leaveType: 'None' as const,
         leavePaid: false,
+        hasOT: true,
         ...dailyRecords.find(r => r.id === `${empId}_${recordDate}`),
         ...edits[empId]
       };
@@ -127,7 +150,7 @@ export default function DailyAttendanceModal({
     // Check global state
     const existing = dailyRecords.find(r => r.id === `${empId}_${recordDate}`);
     if (existing) {
-      const withDefaultTimes = { clockIn: '07:00', clockOut: '15:00', ...existing };
+      const withDefaultTimes = { ...schedule, hasOT: existing.hasOT ?? true, ...existing };
       return existing.leaveType === 'Rest' ? { ...withDefaultTimes, leaveType: 'None', hasOT: true } : withDefaultTimes;
     }
     return {
@@ -136,10 +159,11 @@ export default function DailyAttendanceModal({
       date: recordDate,
       dayType: recordDayType,
       otHours: 0,
-      clockIn: '07:00',
-      clockOut: '15:00',
+      clockIn: schedule.clockIn,
+      clockOut: schedule.clockOut,
       leaveType: 'None',
-      leavePaid: false
+      leavePaid: false,
+      hasOT: true
     };
   };
 
@@ -157,7 +181,10 @@ export default function DailyAttendanceModal({
     if (!clockIn || !clockOut) return { total: 0, overtime: 0 };
     const [inHour, inMinute] = clockIn.split(':').map(Number);
     const [outHour, outMinute] = clockOut.split(':').map(Number);
-    const total = (outHour * 60 + outMinute - inHour * 60 - inMinute) / 60;
+    let endMinutes = outHour * 60 + outMinute;
+    const startMinutes = inHour * 60 + inMinute;
+    if (endMinutes <= startMinutes) endMinutes += 24 * 60;
+    const total = (endMinutes - startMinutes) / 60;
     return total > 0 ? { total, overtime: Math.max(0, total - 8) } : { total: 0, overtime: 0 };
   };
 
@@ -283,14 +310,7 @@ export default function DailyAttendanceModal({
         const eligibility = calculateLeaveEligibility(emp, record.leaveType);
         record.leavePaid = eligibility.allowed && eligibility.paid;
         
-        let anticipatedOt = 0;
-        if (emp.projectId) {
-          const project = projects.find(p => p.id === emp.projectId);
-          if (project) {
-            anticipatedOt = project.payStructure === '8+4' ? 4 : project.payStructure === '8+3' ? 3 : 0;
-          }
-        }
-        record.otHours = record.hasOT ? hours.overtime : 0;
+        record.otHours = record.hasOT === true ? hours.overtime : 0;
 
         if (!eligibility.allowed && record.leaveType !== 'Unpaid Leave') {
           toast.warning(`${emp.fullName} exceeded ${record.leaveType} limit. Marked as Unpaid.`);
@@ -303,9 +323,7 @@ export default function DailyAttendanceModal({
         if (emp.projectId) {
           const project = projects.find(p => p.id === emp.projectId);
           if (project) {
-            const anticipatedOt = project.payStructure === '8+4' ? 4 : project.payStructure === '8+3' ? 3 : 0;
-            // Respect manual toggle if it was touched, otherwise default to expected OT
-            record.otHours = (record.hasOT !== false) ? hours.overtime : 0;
+            record.otHours = record.hasOT === true ? hours.overtime : 0;
           }
         } else {
           record.otHours = 0; // Default for no project
@@ -317,7 +335,7 @@ export default function DailyAttendanceModal({
           ...record,
           id: `${empId}_${recordDate}`,
           date: recordDate,
-          dayType: getDayType?.(recordDate) || primaryDayType
+          dayType: getEmployeeDayType(empId, recordDate)
         });
       });
     });
@@ -329,9 +347,36 @@ export default function DailyAttendanceModal({
     onClose();
   };
 
+  const handleDelete = (empId: string) => {
+    const ids = selectedDates
+      .map(recordDate => `${empId}_${recordDate}`)
+      .filter(id => dailyRecords.some(record => record.id === id));
+    if (ids.length === 0) {
+      toast.info('There is no saved attendance record to delete for this employee.');
+      return;
+    }
+    const employee = employees.find(item => item.id === empId);
+    if (!window.confirm(`Delete the saved attendance record for ${employee?.fullName || 'this employee'}?`)) return;
+    onDelete(ids);
+  };
+
+  const handleDeleteSelected = () => {
+    const ids = Array.from(selectedEmployees).flatMap(empId =>
+      selectedDates
+        .map(recordDate => `${empId}_${recordDate}`)
+        .filter(id => dailyRecords.some(record => record.id === id))
+    );
+    if (ids.length === 0) {
+      toast.info('There are no saved attendance records to delete for the selected employees.');
+      return;
+    }
+    if (!window.confirm(`Delete ${ids.length} saved attendance record(s) for the selected employees?`)) return;
+    onDelete(ids);
+  };
+
   return (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-      <div className="bg-white rounded-xl shadow-2xl w-full max-w-6xl max-h-[90vh] flex flex-col">
+      <div className="bg-white rounded-xl shadow-2xl w-full max-w-[96rem] max-h-[92vh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between p-6 border-b border-slate-200">
           <div>
@@ -402,6 +447,13 @@ export default function DailyAttendanceModal({
               <CheckCircle2 className="w-4 h-4" />
               Confirm Selected
             </button>
+            <button
+              onClick={handleDeleteSelected}
+              className="flex items-center gap-2 px-3 py-1.5 bg-red-600 text-white text-sm font-medium rounded hover:bg-red-700 transition-colors"
+            >
+              <Trash2 className="w-4 h-4" />
+              Delete Selected
+            </button>
           </div>
         )}
 
@@ -425,6 +477,7 @@ export default function DailyAttendanceModal({
                 <th className="px-6 py-4 font-semibold text-slate-700">Hours / OT</th>
                 <th className="px-6 py-4 font-semibold text-slate-700">Leave / Status</th>
                 <th className="px-6 py-4 font-semibold text-slate-700 text-right">Est. Daily Pay</th>
+                <th className="px-6 py-4 font-semibold text-slate-700 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 bg-white">
@@ -433,6 +486,7 @@ export default function DailyAttendanceModal({
                 const employeeHoliday = getEmployeeHoliday(emp, primaryDate);
                 const isEdited = !!edits[emp.id];
                 const project = emp.projectId ? projects.find(p => p.id === emp.projectId) : null;
+                const employeeDayType = getEmployeeDayType(emp.id, primaryDate);
                 const balances = getLeaveBalances(emp);
                 const hours = calculateHours(record.clockIn, record.clockOut);
                 
@@ -444,51 +498,53 @@ export default function DailyAttendanceModal({
 
                 // Salary Calculation
                 const dailyBasic = emp.basicSalary / 26;
+                const fallbackHourlyRate = dailyBasic / 8;
+                let hourlyRate = fallbackHourlyRate;
+                let baseMultiplier = 1;
+                let baseHours = 8;
                 let mult = 1.5;
-                if (primaryDayType === 'Rest Day') mult = 2.0;
-                if (primaryDayType === 'Public Holiday') mult = 3.0;
                 
                 try {
                   const tableData = project?.payStructure === '8+3' ? settings.eightPlusThreeData : settings.eightPlusFourData;
                   if (tableData) {
                     const table = JSON.parse(tableData);
-                    const rowType = primaryDayType === 'Normal Day' ? 'Normal Day OT' : primaryDayType === 'Rest Day' ? 'Rest Day OT' : 'Public Holiday OT';
+                    const baseType = employeeDayType === 'Rest Day' ? 'Rest Day' : employeeDayType === 'Public Holiday' ? 'Public Holiday' : 'Normal Day';
+                    const rowType = employeeDayType === 'Normal Day' ? 'Normal Day OT' : employeeDayType === 'Rest Day' ? 'Rest Day OT' : 'Public Holiday OT';
+                    const baseRow = table.find((r: any) => r.dayType === baseType);
                     const row = table.find((r: any) => r.dayType === rowType);
+                    if (baseRow) {
+                      hourlyRate = parseFloat(baseRow.hourlyRate) || fallbackHourlyRate;
+                      baseMultiplier = parseFloat(baseRow.multiplier) || 1;
+                      baseHours = parseFloat(baseRow.hours) || 8;
+                    }
                     if (row && row.multiplier) {
                       mult = parseFloat(row.multiplier);
                     }
                   }
                 } catch(e) {}
 
-                if (primaryDayType === 'Normal Day' && project?.customOtMultiplier) {
+                if (employeeDayType === 'Normal Day' && project?.customOtMultiplier) {
                   mult = project.customOtMultiplier;
                 }
                 
-                let otRate = (dailyBasic / 8) * mult;
+                const otRate = hourlyRate * mult;
+                const basePay = employeeDayType === 'Normal Day'
+                  ? dailyBasic
+                  : hourlyRate * baseHours * baseMultiplier;
                 
-                // Anticipated OT Hours
-                let anticipatedOt = 0;
-                if (project) {
-                  anticipatedOt = project.payStructure === '8+4' ? 4 : project.payStructure === '8+3' ? 3 : 0;
-                }
-                
-                let activeOt = 0;
-                if (record.leaveType === 'None') {
-                  activeOt = (record.hasOT !== false) ? anticipatedOt : 0;
-                } else {
-                  activeOt = record.hasOT ? anticipatedOt : 0;
-                }
+                // OT is based on actual clocked hours; the project only supplies the multiplier.
+                const activeOt = record.hasOT === true ? hours.overtime : 0;
 
                 const duration = record.duration || 1;
 
                 // Est Pay
                 let estPay = 0;
                 if (record.leaveType === 'None') {
-                  estPay = dailyBasic + (activeOt * otRate);
+                  estPay = basePay + (activeOt * otRate);
                 } else if (record.leaveType === 'Rest') {
                   estPay = 0; // Show 0 for non-working rest day
                 } else if (record.leavePaid || (record.leaveType !== 'Unpaid Leave' && calculateLeaveEligibility(emp, record.leaveType).allowed)) {
-                  estPay = dailyBasic + (activeOt * otRate); // Paid leave (full or half) still gets daily basic + OT
+                  estPay = dailyBasic + (activeOt * otRate); // Paid leave is covered by basic salary; OT remains project-rated.
                 } else {
                   // Unpaid leave
                   estPay = (dailyBasic * (1 - duration)) + (activeOt * otRate);
@@ -506,17 +562,6 @@ export default function DailyAttendanceModal({
                       </button>
                     </td>
                     <td className="px-6 py-3">
-                      <div className="flex items-center gap-1">
-                        <input type="time" value={record.clockIn || '07:00'} onChange={(e) => handleFieldChange(emp.id, 'clockIn', e.target.value)} className="w-28 px-2 py-1.5 border border-slate-300 rounded text-xs" />
-                        <span className="text-slate-400">to</span>
-                        <input type="time" value={record.clockOut || '15:00'} onChange={(e) => handleFieldChange(emp.id, 'clockOut', e.target.value)} className="w-28 px-2 py-1.5 border border-slate-300 rounded text-xs" />
-                      </div>
-                    </td>
-                    <td className="px-6 py-3 text-sm whitespace-nowrap">
-                      <div className="font-medium text-slate-700">{hours.total.toFixed(2)}h</div>
-                      <div className="text-xs text-blue-600">OT {hours.overtime.toFixed(2)}h</div>
-                    </td>
-                    <td className="px-6 py-3">
                       <div className="font-medium text-slate-900">{emp.fullName}</div>
                       <div className="text-xs text-slate-500">{emp.employeeNo} • {emp.branch}</div>
                       {employeeHoliday && (
@@ -531,10 +576,10 @@ export default function DailyAttendanceModal({
                           <div className="text-sm font-medium text-slate-800">{project.name}</div>
                           {record.leaveType === 'None' && (
                             <div className="flex items-center gap-1 mt-1">
-                              <div className="text-[10px] text-blue-600 font-medium bg-blue-50 px-2 py-0.5 rounded">
-                                Auto: {project.payStructure === '8+4' ? '4' : '3'} hrs OT
-                              </div>
-                              <div className={`text-[10px] font-medium px-2 py-0.5 rounded ${project.customOtMultiplier && primaryDayType === 'Normal Day' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-600'}`}>
+                              {hours.overtime > 0 && <div className="text-[10px] text-blue-600 font-medium bg-blue-50 px-2 py-0.5 rounded">
+                                OT: {hours.overtime.toFixed(2)} hrs
+                              </div>}
+                              <div className={`text-[10px] font-medium px-2 py-0.5 rounded ${project.customOtMultiplier && employeeDayType === 'Normal Day' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-600'}`}>
                                 @ {mult}x
                               </div>
                             </div>
@@ -545,13 +590,24 @@ export default function DailyAttendanceModal({
                       )}
                     </td>
                     <td className="px-6 py-3">
+                      <div className="flex items-center gap-1">
+                        <input type="time" value={record.clockIn || '07:00'} onChange={(e) => handleFieldChange(emp.id, 'clockIn', e.target.value)} className="w-28 px-2 py-1.5 border border-slate-300 rounded text-xs" />
+                        <span className="text-slate-400">to</span>
+                        <input type="time" value={record.clockOut || '15:00'} onChange={(e) => handleFieldChange(emp.id, 'clockOut', e.target.value)} className="w-28 px-2 py-1.5 border border-slate-300 rounded text-xs" />
+                      </div>
+                    </td>
+                    <td className="px-6 py-3 text-sm whitespace-nowrap">
+                      <div className="font-medium text-slate-700">{hours.total.toFixed(2)}h</div>
+                      <div className="text-xs text-blue-600">OT {hours.overtime.toFixed(2)}h</div>
+                    </td>
+                    <td className="px-6 py-3">
                       <div className="flex flex-col gap-1.5">
                         <select
                           value={record.leaveType === 'Rest' ? 'None' : record.leaveType}
                           onChange={(e) => {
                             const val = e.target.value;
                             handleFieldChange(emp.id, 'leaveType', val);
-                            if (val === 'None') handleFieldChange(emp.id, 'hasOT', true);
+                            if (val === 'None') handleFieldChange(emp.id, 'hasOT', calculateHours(record.clockIn, record.clockOut).overtime > 0);
                             if (val !== 'None' && record.duration === undefined) {
                               handleFieldChange(emp.id, 'duration', 1);
                             }
@@ -580,7 +636,8 @@ export default function DailyAttendanceModal({
                             <label className="flex items-center gap-1.5 text-[10px] font-medium text-slate-600 cursor-pointer">
                               <input
                                 type="checkbox"
-                                checked={record.hasOT || false}
+                                checked={record.hasOT === true && hours.overtime > 0}
+                                disabled={hours.overtime <= 0}
                                 onChange={(e) => handleFieldChange(emp.id, 'hasOT', e.target.checked)}
                                 className="rounded text-blue-600 focus:ring-blue-500 border-slate-300 w-3 h-3"
                               />
@@ -594,7 +651,8 @@ export default function DailyAttendanceModal({
                             <label className="flex items-center gap-1.5 text-[10px] font-medium text-slate-600 cursor-pointer">
                               <input
                                 type="checkbox"
-                                checked={record.hasOT !== false}
+                                checked={record.hasOT === true && hours.overtime > 0}
+                                disabled={hours.overtime <= 0}
                                 onChange={(e) => handleFieldChange(emp.id, 'hasOT', e.target.checked)}
                                 className="rounded text-blue-600 focus:ring-blue-500 border-slate-300 w-3 h-3"
                               />
@@ -606,7 +664,7 @@ export default function DailyAttendanceModal({
                           <div className="text-[10px] text-slate-500 font-medium space-x-2">
                             <span>AL: {balances.annual}/{balances.annualLimit}</span>
                             <span>MC: {balances.mc}/{settings.mcDays}</span>
-                            <span className="text-red-500">Unpaid: {balances.unpaid}</span>
+                            {record.leaveType === 'Unpaid Leave' && <span className="text-red-500">Unpaid: {balances.unpaid}</span>}
                           </div>
                           {record.leaveType !== 'None' && (
                             leaveWarning || record.leaveType === 'Unpaid Leave' ? (
@@ -633,12 +691,24 @@ export default function DailyAttendanceModal({
                         </div>
                       )}
                     </td>
+                    <td className="px-6 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(emp.id)}
+                        disabled={!selectedDates.some(recordDate => dailyRecords.some(record => record.id === `${emp.id}_${recordDate}`))}
+                        className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-red-600 border border-red-200 rounded hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                        title="Delete saved attendance"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                        Delete
+                      </button>
+                    </td>
                   </tr>
                 );
               })}
               {filteredEmployees.length === 0 && (
                 <tr>
-                  <td colSpan={4} className="px-6 py-12 text-center text-slate-500">
+                  <td colSpan={8} className="px-6 py-12 text-center text-slate-500">
                     No employees found for the selected criteria.
                   </td>
                 </tr>

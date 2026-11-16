@@ -2,6 +2,11 @@ import { useState, useEffect } from 'react';
 import { X } from 'lucide-react';
 import { Employee, Branch, Project } from '../context/PayrollContext';
 
+const SHIFT_OPTIONS = [
+  { shift: '07:00-15:00', ot: '15:00-19:00', label: '7:00 AM - 3:00 PM' },
+  { shift: '19:00-03:00', ot: '03:00-07:00', label: '7:00 PM - 3:00 AM' },
+];
+
 interface EmployeeFormProps {
   employee: Employee | null;
   branches: Branch[];
@@ -32,9 +37,8 @@ export default function EmployeeForm({ employee, branches, projects = [], employ
     dateOfJoin: new Date().toISOString().slice(0, 10),
     telephoneNumber: '',
     residentialAddress: '',
-    normalOtMonthlyTarget: undefined,
-    workShift: '',
-    otShift: '',
+    workShift: SHIFT_OPTIONS[0].shift,
+    otShift: SHIFT_OPTIONS[0].ot,
     offDay: '',
     status: 'Active',
   });
@@ -49,7 +53,11 @@ export default function EmployeeForm({ employee, branches, projects = [], employ
 
   useEffect(() => {
     if (employee) {
-      setFormData(employee);
+      setFormData({
+        ...employee,
+        workShift: employee.workShift || SHIFT_OPTIONS[0].shift,
+        otShift: employee.otShift || SHIFT_OPTIONS[0].ot,
+      });
     } else {
       // Reset to default branch when opening for new employee
       const defaultBranch = branches.find(b => b.status === 'Active') || branches[0];
@@ -86,10 +94,12 @@ export default function EmployeeForm({ employee, branches, projects = [], employ
     const branch = branches.find(b => b.code === formData.branchCode);
     const guardCode = formData.position === 'Head Guard' ? 'HG' : formData.position === 'Mobile Guard' ? 'MG' : formData.position === 'Supervisor' ? 'SV' : 'SG';
     const nationalityCode = formData.nationality?.toLowerCase() === 'malaysian' ? 'M' : 'I';
-    const prefix = `${guardCode}${nationalityCode}`;
+    const stateName = branch?.state || branch?.location || '';
+    const stateCode = stateName.includes('Kuala Lumpur') ? 'K' : stateName.replace(/^W\.P\.\s*/i, '').trim().charAt(0).toUpperCase() || 'S';
+    const prefix = `${guardCode}${nationalityCode}${stateCode}`;
     const nextNumber = Math.max(0, ...employees
       .filter(emp => emp.id !== employee?.id && emp.branchCode === formData.branchCode && emp.employeeNo?.startsWith(prefix))
-      .map(emp => Number(emp.employeeNo.slice(3)) || 0)) + 1;
+      .map(emp => Number(emp.employeeNo.slice(prefix.length)) || 0)) + 1;
     onSave({ ...formData, employeeNo: employee?.employeeNo || `${prefix}${String(nextNumber).padStart(3, '0')}` });
   };
 
@@ -308,20 +318,26 @@ export default function EmployeeForm({ employee, branches, projects = [], employ
               </select>
             </div>
             <div><label className="block text-xs sm:text-sm font-medium text-slate-700 mb-2">Telephone No.</label><input type="text" name="telephoneNumber" value={formData.telephoneNumber || ''} onChange={handleChange} className="w-full px-4 py-2 border border-slate-300 rounded-lg" /></div>
-            {(['workShift', 'otShift'] as const).map(field => {
-              const [start = '', end = ''] = String(formData[field] || '').split('-');
-              return <div key={field}><label className="block text-xs sm:text-sm font-medium text-slate-700 mb-2">{field === 'workShift' ? 'Shift' : 'OT'}</label><div className="flex items-center gap-2"><input type="time" value={start} onChange={e => setFormData(prev => ({ ...prev, [field]: `${e.target.value}-${end}` }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" /><span>to</span><input type="time" value={end} onChange={e => setFormData(prev => ({ ...prev, [field]: `${start}-${e.target.value}` }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" /></div></div>;
-            })}
+            <div>
+              <label className="block text-xs sm:text-sm font-medium text-slate-700 mb-2">Shift</label>
+              <select name="workShift" value={formData.workShift || SHIFT_OPTIONS[0].shift} onChange={e => {
+                const option = SHIFT_OPTIONS.find(item => item.shift === e.target.value) || SHIFT_OPTIONS[0];
+                setFormData(prev => ({ ...prev, workShift: option.shift, otShift: option.ot }));
+              }} className="w-full px-4 py-2 border border-slate-300 rounded-lg">
+                {SHIFT_OPTIONS.map(option => <option key={option.shift} value={option.shift}>{option.label}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs sm:text-sm font-medium text-slate-700 mb-2">OT</label>
+              <select name="otShift" value={formData.otShift || SHIFT_OPTIONS[0].ot} onChange={handleChange} className="w-full px-4 py-2 border border-slate-300 rounded-lg">
+                {SHIFT_OPTIONS.map(option => <option key={option.ot} value={option.ot}>{option.ot === '15:00-19:00' ? '3:00 PM - 7:00 PM' : '3:00 AM - 7:00 AM'}</option>)}
+              </select>
+            </div>
             <div><label className="block text-xs sm:text-sm font-medium text-slate-700 mb-2">Offday</label><select name="offDay" value={formData.offDay || ''} onChange={handleChange} className="w-full px-4 py-2 border border-slate-300 rounded-lg"><option value="">Select Offday</option>{['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map(day => <option key={day} value={day}>{day}</option>)}</select></div>
             <div className="sm:col-span-2">
               <label className="block text-xs sm:text-sm font-medium text-slate-700 mb-2">Address</label>
               <textarea name="residentialAddress" value={formData.residentialAddress || ''} onChange={handleChange} rows={2} className="w-full px-4 py-2 border border-slate-300 rounded-lg" />
             </div>
-            <div>
-              <label className="block text-xs sm:text-sm font-medium text-slate-700 mb-2">Normal OT Pay (RM)</label>
-              <input type="number" name="normalOtMonthlyTarget" value={formData.normalOtMonthlyTarget ?? ''} onChange={handleChange} step="0.01" className="w-full px-4 py-2 border border-slate-300 rounded-lg" />
-            </div>
-
             <div>
               <label className="block text-xs sm:text-sm font-medium text-slate-700 mb-2">
                 Status
