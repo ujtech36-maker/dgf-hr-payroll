@@ -17,8 +17,10 @@ export default function PayrollProcessing() {
     payrolls, 
     advances,
     generatePayroll, 
+    regenerateAdvance,
     finalizePayroll,
     payPayroll,
+    submitPayrollToFinance,
     updatePayroll,
     revertPayrollToDraft,
     updatePayrollAdjustments,
@@ -35,7 +37,26 @@ export default function PayrollProcessing() {
   const [activeEmployeeId, setActiveEmployeeId] = useState<string | null>(null);
   const [editingAttendance, setEditingAttendance] = useState<Partial<Attendance> | null>(null);
   
-  const [needsRecalculation, setNeedsRecalculation] = useState(false);
+  const [attendanceNeedsRecalculation, setNeedsRecalculation] = useState(false);
+  const hasPayrollForSelectedMonth = payrolls.some(payroll => payroll.month === selectedMonth);
+  const advanceAmountChanged = hasPayrollForSelectedMonth && payrolls.some(payroll => {
+    if (payroll.month !== selectedMonth) return false;
+    const currentAdvance = advances.find(advance =>
+      advance.employeeId === payroll.employeeId && advance.month === selectedMonth
+    );
+    const payrollEligible = currentAdvance && ['Approved', 'Sent to Finance', 'Paid', 'Bank File Generated'].includes(currentAdvance.status);
+    return !!payrollEligible && Math.abs(Number(currentAdvance.amount) - Number(payroll.advance || 0)) >= 0.01;
+  });
+  const needsRecalculation = hasPayrollForSelectedMonth && (attendanceNeedsRecalculation || advanceAmountChanged || payrolls.some(payroll => {
+    if (payroll.month !== selectedMonth) return false;
+    const employee = employees.find(employee => employee.id === payroll.employeeId);
+    return employee && Math.abs((Number(employee.monthlyAllowance) || 0) - (payroll.monthlyAllowance || 0)) >= 0.01;
+  }));
+  const advancesNeedRegeneration = advances.filter(advance =>
+    hasPayrollForSelectedMonth &&
+    advance.month === selectedMonth && advance.status === 'Regeneration Needed' &&
+    employees.some(employee => employee.id === advance.employeeId && !employee.archivedDate)
+  );
   const [payslipEmployeeId, setPayslipEmployeeId] = useState<string | null>(null);
   const [previewRecords, setPreviewRecords] = useState<PayrollRecord[] | null>(null);
   const [finalizeConfirmEmployeeId, setFinalizeConfirmEmployeeId] = useState<string | null>(null);
@@ -53,8 +74,6 @@ export default function PayrollProcessing() {
   const filteredEmployees = useMemo(() => {
     return employees.filter(emp => {
       if (emp.archivedDate) return false;
-      if (emp.createdDate && emp.createdDate.substring(0, 7) > selectedMonth) return false;
-
       const matchesSearch = emp.fullName.toLowerCase().includes(searchTerm.toLowerCase()) || 
                            emp.employeeNo.includes(searchTerm);
       const matchesBranch = selectedBranch === 'ALL' || emp.branchCode === selectedBranch;
@@ -108,13 +127,33 @@ export default function PayrollProcessing() {
   const handleRecalculate = () => {
     const records = generatePayroll(selectedMonth, selectedBranch !== 'ALL' ? selectedBranch : undefined, true);
     if (Array.isArray(records)) {
+      if (records.length === 0) {
+        setPreviewRecords(null);
+        toast.error('No attendance recorded for employees in this month and branch. Record attendance before generating payroll.');
+        return;
+      }
       setPreviewRecords(records);
     }
   };
 
+  const handleRegeneratePayroll = async () => {
+    try {
+      for (const advance of advancesNeedRegeneration) {
+        await regenerateAdvance(advance.employeeId, selectedMonth);
+      }
+      window.setTimeout(() => handleRecalculate(), 0);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to regenerate payroll.');
+    }
+  };
+
   const confirmGeneratePayroll = () => {
-    generatePayroll(selectedMonth, selectedBranch !== 'ALL' ? selectedBranch : undefined, false);
+    const records = generatePayroll(selectedMonth, selectedBranch !== 'ALL' ? selectedBranch : undefined, false);
     setPreviewRecords(null);
+    if (!records || records.length === 0) {
+      toast.error('No attendance recorded. Payroll was not generated.');
+      return;
+    }
     setNeedsRecalculation(false);
     localStorage.removeItem(`needsRecalculation_${selectedMonth}`);
     toast.success('Payroll generated successfully');
@@ -129,19 +168,23 @@ export default function PayrollProcessing() {
             <p className="text-sm md:text-base text-slate-600 mt-1">Manage and process employee payroll</p>
           </div>
           
-          {needsRecalculation && (
+          {(needsRecalculation || advancesNeedRegeneration.length > 0) && (
             <div className="bg-orange-50 border border-orange-200 rounded-lg px-4 py-2 flex items-center gap-3">
               <AlertCircle className="w-5 h-5 text-orange-600" />
-              <div>
-                <p className="text-sm font-medium text-orange-800">Recalculation Required</p>
-                <p className="text-xs text-orange-600">Attendance data has changed</p>
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-orange-800">Payroll Regeneration Required</p>
+                <p className="text-xs text-orange-600">
+                  Attendance, allowance, or advance data has changed.
+                </p>
               </div>
-              <button 
-                onClick={handleRecalculate}
-                className="ml-2 px-3 py-1.5 bg-orange-600 text-white text-sm font-medium rounded-lg hover:bg-orange-700 transition-colors"
-              >
-                Recalculate Now
-              </button>
+              <div className="ml-auto flex shrink-0 gap-2">
+                <button
+                  onClick={handleRegeneratePayroll}
+                  className="px-3 py-1.5 bg-orange-600 text-white text-sm font-medium rounded-lg hover:bg-orange-700 transition-colors"
+                >
+                  Regenerate Payroll
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -156,7 +199,7 @@ export default function PayrollProcessing() {
           >
             <option value="ALL">All Branches</option>
             {branches.filter(b => b.status === 'Active').map(branch => (
-              <option key={branch.code} value={branch.code}>{branch.name}</option>
+              <option key={branch.code} value={branch.code}>{branch.code} - {branch.name}</option>
             ))}
           </select>
 
@@ -169,7 +212,7 @@ export default function PayrollProcessing() {
             <option value="Pending">Pending</option>
             <option value="Generated">Generated</option>
             <option value="Finalized">Finalized</option>
-            <option value="Paid">Paid</option>
+            <option value="Paid">Submit to Finance</option>
           </select>
 
           <button
@@ -177,6 +220,20 @@ export default function PayrollProcessing() {
             className="ml-auto px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-sm font-medium"
           >
             Generate Payroll
+          </button>
+          <button
+            onClick={() => {
+              if (selectedEmployees.size === 0) {
+                toast.error('Select payroll records first.');
+                return;
+              }
+              submitPayrollToFinance(Array.from(selectedEmployees), selectedMonth);
+              toast.success('Selected payroll records finalised and sent to Finance.');
+            }}
+            disabled={selectedEmployees.size === 0}
+            className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            Finalise &amp; Send to Finance
           </button>
         </div>
       </div>
@@ -201,7 +258,7 @@ export default function PayrollProcessing() {
                 status === 'Generated' ? 'bg-blue-100 text-blue-700' :
                 'bg-slate-100 text-slate-600'
               }`}>
-                {status}
+                {status === 'Paid' ? 'Submit to Finance' : status}
               </span>
             );
           }}
@@ -271,7 +328,7 @@ export default function PayrollProcessing() {
           onPay={() => {
             if (activeEmployee) {
               payPayroll(activeEmployee.id, selectedMonth);
-              toast.success('Payroll marked as paid');
+              toast.success('Payroll submitted to Finance');
             }
           }}
           onAdjustments={(reimbursements, uniformDeduction) => {

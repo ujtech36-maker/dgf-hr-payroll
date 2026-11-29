@@ -1,8 +1,15 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
+// Supabase configuration - staging payroll database.
 // Supabase configuration - DGF Database
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://ygucygkmdklngczxgbyw.supabase.co';
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InlndWN5Z2ttZGtsbmdjenhnYnl3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkxOTQ3OTAsImV4cCI6MjA5NDc3MDc5MH0.VhHQuMTYUY8y1tuwFjimCLVeYcv8qP4AI1M_x8WsZ3c';
+
+//production
+// const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://ygucygkmdklngczxgbyw.supabase.co';
+// const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InlndWN5Z2ttZGtsbmdjenhnYnl3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkxOTQ3OTAsImV4cCI6MjA5NDc3MDc5MH0.VhHQuMTYUY8y1tuwFjimCLVeYcv8qP4AI1M_x8WsZ3c';
+
+//staging
+const supabaseUrl = 'https://gvxydygceyqwqchljefo.supabase.co';
+const supabaseAnonKey = 'sb_publishable_iOLOAxa1Fn_ZY6TsOw9GRA_PORy32XI';
 
 // Create Supabase client only if credentials are available
 let supabase: SupabaseClient | null = null;
@@ -52,6 +59,9 @@ export interface Database {
           project_id: string | null;
           created_at: string;
           updated_at: string;
+          date_of_join: string | null;
+          inactive_date: string | null;
+          monthly_allowance: number;
         };
         Insert: {
           id?: string;
@@ -68,6 +78,9 @@ export interface Database {
           socso_number?: string | null;
           status?: 'Active' | 'Inactive';
           project_id?: string | null;
+          date_of_join?: string | null;
+          inactive_date?: string | null;
+          monthly_allowance?: number;
         };
         Update: Partial<Database['public']['Tables']['employees']['Insert']>;
       };
@@ -131,7 +144,7 @@ export interface Database {
           attendance_range: string | null;
           eligibility: 'Full' | 'Half' | 'None';
           amount: number;
-          status: 'Not Generated' | 'Generated' | 'Approved' | 'Paid' | 'Bank File Generated';
+          status: 'Not Generated' | 'Generated' | 'Approved' | 'Paid' | 'Bank File Generated' | 'Regeneration Needed' | 'Sent to Finance';
           payment_date: string | null;
           created_at: string;
           updated_at: string;
@@ -143,7 +156,7 @@ export interface Database {
           attendance_range?: string | null;
           eligibility: 'Full' | 'Half' | 'None';
           amount?: number;
-          status?: 'Not Generated' | 'Generated' | 'Approved' | 'Paid' | 'Bank File Generated';
+          status?: 'Not Generated' | 'Generated' | 'Approved' | 'Paid' | 'Bank File Generated' | 'Regeneration Needed' | 'Sent to Finance';
           payment_date?: string | null;
         };
         Update: Partial<Database['public']['Tables']['advance_payments']['Insert']>;

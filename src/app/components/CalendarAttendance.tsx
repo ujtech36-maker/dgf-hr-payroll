@@ -126,8 +126,6 @@ export default function CalendarAttendance({ month, onChangeMonth, selectedBranc
     if (manualPublicHolidays.includes(dateStr)) return 'Public Holiday';
     if (PUBLIC_HOLIDAYS.includes(dateStr)) return 'Public Holiday';
     if (getHolidayForDate(dateStr)) return 'Public Holiday';
-    const dayOfWeek = new Date(dateStr).getDay();
-    if (dayOfWeek === 0) return 'Rest Day'; // Sunday
     return 'Normal Day';
   };
 
@@ -211,10 +209,6 @@ export default function CalendarAttendance({ month, onChangeMonth, selectedBranc
           <span className="text-slate-600 font-medium">Normal Day</span>
         </div>
         <div className="flex items-center gap-2">
-          <div className="w-4 h-4 bg-amber-50 border border-amber-200 rounded"></div>
-          <span className="text-slate-600 font-medium">Rest Day (Sunday)</span>
-        </div>
-        <div className="flex items-center gap-2">
           <div className="w-4 h-4 bg-red-50 border border-red-200 rounded"></div>
           <span className="text-slate-600 font-medium">Public Holiday</span>
         </div>
@@ -238,12 +232,10 @@ export default function CalendarAttendance({ month, onChangeMonth, selectedBranc
           const holidayLabel = getHolidayLabel(gazettedHoliday);
           const bgClass = 
             dayType === 'Public Holiday' ? 'bg-red-50/50 hover:bg-red-50' :
-            dayType === 'Rest Day' ? 'bg-amber-50/50 hover:bg-amber-50' :
             'bg-white hover:bg-slate-50';
             
           const labelClass = 
             dayType === 'Public Holiday' ? 'text-red-700 bg-red-100' :
-            dayType === 'Rest Day' ? 'text-amber-700 bg-amber-100' :
             'text-slate-700 bg-slate-100';
 
           const isSelected = selectedDates.includes(dateStr);
@@ -288,9 +280,9 @@ export default function CalendarAttendance({ month, onChangeMonth, selectedBranc
                   </span>
                 </div>
                 
-                {dayType !== 'Normal Day' && (
+                {dayType === 'Public Holiday' && (
                   <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${labelClass}`}>
-                    {dayType === 'Public Holiday' ? 'Public Holiday' : 'Rest'}
+                    Public Holiday
                   </span>
                 )}
               </div>

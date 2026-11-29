@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Outlet, useNavigate, Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { usePayroll } from '../context/PayrollContext';
 import {
   LayoutDashboard,
   Users,
@@ -26,11 +27,15 @@ import {
   Menu,
   X,
   ChevronRight,
+  Loader2,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import logo from '../../imports/logo-01-1-300x128.png';
 
 export default function MainLayout() {
   const { user, logout, isAuthenticated } = useAuth();
+  const { isLoading, loadError, retryLoad } = usePayroll();
   const navigate = useNavigate();
   const location = useLocation();
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -67,8 +72,8 @@ export default function MainLayout() {
 
   const menuItems = [
     { icon: LayoutDashboard, label: 'Dashboard', path: '/', active: true },
-    { icon: Users, label: 'Employees', path: '/employees', active: true },
     { icon: Building2, label: 'Branches', path: '/branches', active: true },
+    { icon: Users, label: 'Employees', path: '/employees', active: true },
     { icon: ClipboardList, label: 'Attendance', path: '/attendance', active: true },
     { icon: Wallet, label: 'Advance', path: '/advance', active: true },
     { icon: Calculator, label: 'Payroll', path: '/payroll', active: true },
@@ -193,7 +198,7 @@ export default function MainLayout() {
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 flex flex-col">
+      <div className="flex-1 min-w-0 flex flex-col">
         {/* Topbar */}
         <div className="bg-white border-b border-slate-200">
           <div className="px-4 lg:px-6 py-3 flex items-center justify-between gap-3">
@@ -315,8 +320,22 @@ export default function MainLayout() {
         </div>
 
         {/* Page Content */}
-        <div className="flex-1 p-4 md:p-6 overflow-auto">
-          <Outlet />
+        <div className="flex-1 min-w-0 p-4 md:p-6 overflow-auto">
+          {isLoading ? (
+            <div role="status" aria-live="polite" className="flex min-h-64 items-center justify-center gap-3 text-slate-600">
+              <Loader2 aria-hidden="true" className="h-6 w-6 animate-spin text-blue-600" />
+              <span>Loading data...</span>
+            </div>
+          ) : loadError ? (
+            <div role="alert" className="flex min-h-64 flex-col items-center justify-center gap-3 text-center">
+              <AlertCircle aria-hidden="true" className="h-8 w-8 text-red-600" />
+              <h2 className="text-lg font-semibold text-slate-900">Unable to load data</h2>
+              <p className="max-w-lg break-words text-sm text-slate-600">{loadError}</p>
+              <button onClick={retryLoad} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">
+                <RefreshCw className="h-4 w-4" /> Retry
+              </button>
+            </div>
+          ) : <Outlet />}
         </div>
       </div>
     </div>

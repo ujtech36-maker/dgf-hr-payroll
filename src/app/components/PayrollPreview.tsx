@@ -2,6 +2,7 @@ import { Employee, PayrollRecord, usePayroll } from '../context/PayrollContext';
 import logo from '../../imports/logo-01-1-300x128.png';
 import { getContributionSalary, getGrossContributionSalary } from '../utils/contributionTables';
 import { AlertTriangle } from 'lucide-react';
+import { isNepaleseEmployee } from '../utils/employeeDayType';
 
 interface PayrollPreviewProps {
   employee: Employee;
@@ -9,6 +10,7 @@ interface PayrollPreviewProps {
 }
 
 export default function PayrollPreview({ employee, payroll }: PayrollPreviewProps) {
+  const isNepalese = isNepaleseEmployee(employee);
   const { dailyAttendance, getCalculatedAttendance } = usePayroll();
   const monthYear = new Date(payroll.month + '-01').toLocaleDateString('en-MY', {
     month: 'long',
@@ -120,7 +122,7 @@ export default function PayrollPreview({ employee, payroll }: PayrollPreviewProp
                     <span className="text-slate-600">Normal Day OT</span>
                     <span className="font-semibold text-slate-900">{activeAtt.normalOtDays} days</span>
                   </div>
-                  <div className="flex justify-between text-sm">
+                  {!isNepalese && <><div className="flex justify-between text-sm">
                     <span className="text-slate-600">Rest Days</span>
                     <span className="font-semibold text-slate-900">{activeAtt.restDays} days</span>
                   </div>
@@ -128,6 +130,7 @@ export default function PayrollPreview({ employee, payroll }: PayrollPreviewProp
                     <span className="text-slate-600">Public Holidays</span>
                     <span className="font-semibold text-slate-900">{activeAtt.publicHolidays} days</span>
                   </div>
+                  </>}
                 </>
               );
             })()}
@@ -216,11 +219,16 @@ export default function PayrollPreview({ employee, payroll }: PayrollPreviewProp
                       <span className="font-medium">RM {(payroll.basicSalary || 0).toFixed(2)}</span>
                     </div>
                     <div className="flex justify-between">
+                      <span className="text-slate-700">Monthly Allowance</span>
+                      <span className="font-medium">RM {(payroll.monthlyAllowance || 0).toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between">
                       <span className="text-slate-700">Normal Day OT</span>
                       <span className="font-medium">RM {(payroll.otPay || 0).toFixed(2)}</span>
                     </div>
                     {(() => {
                       const att = getCalculatedAttendance(employee.id, payroll.month);
+                      if (isNepalese) return null;
                       const fallbackHourlyRate = (payroll.basicSalary / 26) / 8;
                       const restDayBasePay = (att.restDays || 0) *
                         (payroll.restDayHoursPerDay || 8) *
@@ -294,10 +302,10 @@ export default function PayrollPreview({ employee, payroll }: PayrollPreviewProp
                       <span className="text-slate-700">SOCSO (PERKESO)</span>
                       <span className="font-medium">RM {payroll.socsoEmployee.toFixed(2)}</span>
                     </div>
-                    <div className="flex justify-between">
+                    {!isNepalese && (<div className="flex justify-between">
                       <span className="text-slate-700">SIP (EIS)</span>
                       <span className="font-medium">RM {payroll.sipEmployee.toFixed(2)}</span>
-                    </div>
+                    </div>)}
                     <div className="flex justify-between">
                       <span className="text-slate-700">Advance Payment</span>
                       <span className="font-medium">RM {payroll.advance.toFixed(2)}</span>
@@ -332,10 +340,10 @@ export default function PayrollPreview({ employee, payroll }: PayrollPreviewProp
                       <span className="text-slate-700">SOCSO</span>
                       <span className="font-medium">RM {payroll.socsoEmployer.toFixed(2)}</span>
                     </div>
-                    <div className="flex justify-between">
+                    {!isNepalese && (<div className="flex justify-between">
                       <span className="text-slate-700">SIP</span>
                       <span className="font-medium">RM {payroll.sipEmployer.toFixed(2)}</span>
-                    </div>
+                    </div>)}
                     <div className="border-t-2 border-blue-300 pt-2 mt-8 flex justify-between">
                       <span className="font-bold text-blue-800">TOTAL</span>
                       <span className="font-bold text-blue-800">RM {(payroll.epfEmployer + payroll.socsoEmployer + payroll.sipEmployer).toFixed(2)}</span>
@@ -382,7 +390,7 @@ export default function PayrollPreview({ employee, payroll }: PayrollPreviewProp
               </p>
             </div>
             <div className="bg-red-50 border-l-4 border-red-500 p-3">
-              <p className="font-semibold text-red-900 mb-1">SOCSO & SIP Calculation:</p>
+              <p className="font-semibold text-red-900 mb-1">{isNepalese ? 'SOCSO Calculation:' : 'SOCSO & SIP Calculation:'}</p>
               <p className="text-red-800">
                 Gross: RM {(payroll.grossEarnings || 0).toFixed(2)}<br />
                 Less Unpaid: RM {payroll.salaryDeduction.toFixed(2)}<br />

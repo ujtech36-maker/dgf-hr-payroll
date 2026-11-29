@@ -1,5 +1,6 @@
 import { X, CheckCircle, AlertTriangle } from 'lucide-react';
 import { PayrollRecord, Employee, Project } from '../context/PayrollContext';
+import { isNepaleseEmployee } from '../utils/employeeDayType';
 
 interface PayrollGeneratePreviewProps {
   previewRecords: PayrollRecord[];
@@ -61,7 +62,7 @@ export default function PayrollGeneratePreview({
                 <th className="px-3 py-3 text-left text-xs font-medium text-slate-500 uppercase border-b">Employee</th>
                 <th className="px-3 py-3 text-left text-xs font-medium text-slate-500 uppercase border-b">Project / Structure</th>
                 <th className="px-3 py-3 text-right text-xs font-medium text-slate-500 uppercase border-b border-l bg-slate-50">Basic</th>
-                <th className="px-3 py-3 text-right text-xs font-medium text-slate-500 uppercase border-b bg-slate-50">OT/PH Pay</th>
+                <th className="px-3 py-3 text-right text-xs font-medium text-slate-500 uppercase border-b bg-slate-50">Additional Earnings</th>
                 <th className="px-3 py-3 text-right text-xs font-medium text-slate-500 uppercase border-b bg-slate-50">Gross</th>
                 <th className="px-3 py-3 text-right text-xs font-medium text-slate-500 uppercase border-b border-l bg-red-50 text-red-700">Unpaid</th>
                 <th className="px-3 py-3 text-right text-xs font-medium text-slate-500 uppercase border-b bg-red-50 text-red-700">Statutory</th>
@@ -74,7 +75,7 @@ export default function PayrollGeneratePreview({
               {previewRecords.map((record) => {
                 const employee = employees.find(e => e.id === record.employeeId);
                 const project = employee?.projectId ? projects.find(p => p.id === employee.projectId) : undefined;
-                const otTotal = record.otPay + record.restDayPay + record.publicHolidayPay + record.otReplacementPay;
+                const otTotal = record.grossEarnings - record.basicSalary;
                 const statutoryTotal = record.epfEmployee + record.socsoEmployee + record.sipEmployee;
                 
                 return (
@@ -118,7 +119,7 @@ export default function PayrollGeneratePreview({
                     <td className="px-3 py-3 text-right text-xs text-red-600">
                       {statutoryTotal.toFixed(2)}
                       <div className="text-[10px] text-red-400">
-                        EPF {record.epfEmployee.toFixed(2)} / SOCSO {record.socsoEmployee.toFixed(2)} / EIS {record.sipEmployee.toFixed(2)}
+                        EPF {record.epfEmployee.toFixed(2)} / SOCSO {record.socsoEmployee.toFixed(2)}{!isNepaleseEmployee(employee) && <> / EIS {record.sipEmployee.toFixed(2)}</>}
                       </div>
                     </td>
                     <td className="px-3 py-3 text-right text-xs text-red-600">
@@ -136,7 +137,7 @@ export default function PayrollGeneratePreview({
                       SOCSO: <span className="text-blue-700">{record.socsoEmployer.toFixed(2)}</span>
                     </td>
                     <td className="px-2 py-3 text-right text-[11px] text-slate-500">
-                      EIS: <span className="text-blue-700">{record.sipEmployer.toFixed(2)}</span>
+                      {isNepaleseEmployee(employee) ? '-' : <>EIS: <span className="text-blue-700">{record.sipEmployer.toFixed(2)}</span></>}
                     </td>
                   </tr>
                 );

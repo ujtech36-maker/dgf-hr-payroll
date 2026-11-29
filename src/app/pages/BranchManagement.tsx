@@ -13,6 +13,13 @@ export const MALAYSIAN_STATES = [
   'W.P. Labuan', 'W.P. Putrajaya'
 ];
 
+const STATE_BRANCH_PREFIXES: Record<string, string> = {
+  Johor: 'JH', Kedah: 'KD', Kelantan: 'KT', Melaka: 'MK', 'Negeri Sembilan': 'NS',
+  Pahang: 'PH', Perak: 'PK', Perlis: 'PL', 'Pulau Pinang': 'PN', Penang: 'PN', Sabah: 'SB',
+  Sarawak: 'SW', Selangor: 'SL', Terengganu: 'TG', 'W.P. Kuala Lumpur': 'KL',
+  'Kuala Lumpur': 'KL', 'W.P. Labuan': 'LB', Labuan: 'LB', 'W.P. Putrajaya': 'PJ', Putrajaya: 'PJ'
+};
+
 export default function BranchManagement() {
   const { employees, branches, projects, payrolls, advances, settings, updateEmployee, addBranch, updateBranch, deleteBranch, addProject, updateProject, deleteProject } = usePayroll();
   const [selectedBranch, setSelectedBranch] = useState('ALL');
@@ -54,10 +61,21 @@ export default function BranchManagement() {
   const [branchSearchTerm, setBranchSearchTerm] = useState('');
   const [branchStatusFilter, setBranchStatusFilter] = useState<'ALL' | 'Active' | 'Inactive'>('ALL');
   const [branchLocationFilter, setBranchLocationFilter] = useState('ALL');
-  const [branchSortBy, setBranchSortBy] = useState<'name' | 'code' | 'location' | 'staff'>('name');
+  const [branchSortBy, setBranchSortBy] = useState<'createdAt' | 'name' | 'code' | 'location' | 'staff'>('createdAt');
   const [employeeSearchTerm, setEmployeeSearchTerm] = useState('');
   const [employeeSortBy, setEmployeeSortBy] = useState<'name' | 'employeeNo' | 'position'>('name');
   const [cityOptions, setCityOptions] = useState<Array<{ city: string; state: string }>>([]);
+
+  const generateBranchCode = (stateOrLocation: string) => {
+    const normalized = stateOrLocation.trim();
+    const prefix = STATE_BRANCH_PREFIXES[normalized] || Object.entries(STATE_BRANCH_PREFIXES).find(([name]) => normalized.toLowerCase().includes(name.toLowerCase()))?.[1] || 'BR';
+    const usedNumbers = branches
+      .map(branch => branch.code.match(new RegExp(`^${prefix}(\\d{3})$`))?.[1])
+      .filter(Boolean)
+      .map(Number);
+    const nextNumber = Math.max(0, ...usedNumbers) + 1;
+    return `${prefix}${String(nextNumber).padStart(3, '0')}`;
+  };
 
   useEffect(() => {
     fetch('/my_cities.xlsx')
@@ -144,6 +162,9 @@ export default function BranchManagement() {
       return matchesSearch && matchesStatus && matchesLocation;
     })
     .sort((a, b) => {
+      if (branchSortBy === 'createdAt') {
+        return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+      }
       if (branchSortBy === 'staff') {
         return getBranchStats(b.code).totalStaff - getBranchStats(a.code).totalStaff;
       }
@@ -172,24 +193,25 @@ export default function BranchManagement() {
   };
 
   const handleSaveNewBranch = async () => {
-    if (!newBranch.code || !newBranch.name) {
-      toast.error('Branch code and name are required');
+    if (!newBranch.name || !newBranch.state) {
+      toast.error('Branch name and state are required');
       return;
     }
-    if (branches.some(b => b.code === newBranch.code)) {
-      toast.error('Branch code already exists');
+    const generatedCode = generateBranchCode(newBranch.state);
+    if (branches.some(b => b.code === generatedCode)) {
+      toast.error('Unable to generate a unique branch code for this state');
       return;
     }
 
     console.log('%c🏢 Starting branch save process...', 'color: #3b82f6; font-weight: bold;', {
-      branchCode: newBranch.code,
+      branchCode: generatedCode,
       branchName: newBranch.name,
       currentBranchCount: branches.length,
     });
 
     setIsSaving(true);
     try {
-      const branchToSave = { ...newBranch };
+      const branchToSave = { ...newBranch, code: generatedCode };
       const success = await addBranch(branchToSave);
 
       if (success) {
@@ -408,39 +430,6 @@ export default function BranchManagement() {
     }
   }, [currentPage, totalPages]);
 
-  // Show empty state if no branches
-  if (branches.length === 0) {
-    return (
-      <div className="space-y-4 md:space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h1 className="text-xl md:text-2xl font-bold text-slate-900">Branches</h1>
-            <p className="text-sm md:text-base text-slate-600 mt-1">Manage branch locations and staff assignments</p>
-          </div>
-          <button
-            onClick={handleAddBranch}
-            className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm md:text-base"
-          >
-            <Plus className="w-4 h-4 md:w-5 md:h-5" />
-            Add Branch
-          </button>
-        </div>
-        <div className="bg-white rounded-lg shadow p-12 text-center">
-          <Building2 className="w-16 h-16 text-slate-300 mx-auto mb-4" />
-          <h2 className="text-xl font-semibold text-slate-900 mb-2">No Branches Yet</h2>
-          <p className="text-slate-600 mb-6">Get started by creating your first branch.</p>
-          <button
-            onClick={handleAddBranch}
-            className="inline-flex items-center gap-2 px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
-          >
-            <Plus className="w-5 h-5" />
-            Create First Branch
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-4 md:space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -460,6 +449,20 @@ export default function BranchManagement() {
       </div>
 
       {/* Branch Selector */}
+      {branches.length === 0 ? (
+        <div className="bg-white rounded-lg shadow p-12 text-center">
+          <Building2 className="w-16 h-16 text-slate-300 mx-auto mb-4" />
+          <h2 className="text-xl font-semibold text-slate-900 mb-2">No Branches Yet</h2>
+          <button
+            onClick={handleAddBranch}
+            className="inline-flex items-center gap-2 px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+          >
+            <Plus className="w-5 h-5" />
+            Create First Branch
+          </button>
+        </div>
+      ) : (
+      <>
       <div className="bg-white rounded-lg shadow p-3">
         <label className="block text-xs font-medium text-slate-700 mb-1.5">Select Branch</label>
         <select
@@ -509,9 +512,10 @@ export default function BranchManagement() {
           </select>
           <select
             value={branchSortBy}
-            onChange={(e) => setBranchSortBy(e.target.value as 'name' | 'code' | 'location' | 'staff')}
+            onChange={(e) => setBranchSortBy(e.target.value as 'createdAt' | 'name' | 'code' | 'location' | 'staff')}
             className="px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
+            <option value="createdAt">Sort by Newest</option>
             <option value="name">Sort by Name</option>
             <option value="code">Sort by Code</option>
             <option value="location">Sort by Location</option>
@@ -831,6 +835,8 @@ export default function BranchManagement() {
       </div>
 
       {/* Add Branch Modal */}
+      </>
+      )}
       {showAddBranch && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-2 sm:p-4">
           <div className="bg-white rounded-lg shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto">
@@ -843,13 +849,13 @@ export default function BranchManagement() {
             <div className="p-4 sm:p-6 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-2">Branch Code *</label>
+                  <label className="block text-sm font-medium text-slate-700 mb-2">Branch Code</label>
                   <input
                     type="text"
-                    value={newBranch.code}
-                    onChange={(e) => setNewBranch({ ...newBranch, code: e.target.value })}
-                    className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    placeholder="PPU-XX"
+                    value={newBranch.state ? generateBranchCode(newBranch.state) : ''}
+                    readOnly
+                    className="w-full px-4 py-2 border border-slate-300 rounded-lg bg-slate-50"
+                    placeholder="Auto-generated from state"
                   />
                 </div>
                 <div>
@@ -1117,7 +1123,7 @@ export default function BranchManagement() {
                   const hourlyRate = Number(row.hourlyRate || 0);
                   const hours = Number(row.hours || 0);
                   const standardMultiplier = Number(row.multiplier || 0);
-                  const previewDays = getPreviewDays(row.dayType);
+                  const previewDays = row.previewDays == null ? getPreviewDays(row.dayType) : Math.min(31, Math.max(0, Number(row.previewDays) || 0));
 
                   if (row.dayType === 'Normal Day OT') {
                     normalOtBase = previewDays * hourlyRate * hours;
@@ -1147,7 +1153,7 @@ export default function BranchManagement() {
                         placeholder="e.g. Phase 1 Construction"
                       />
                     </div>
-                    <div>
+                    <div className="hidden">
                       <label className="block text-xs font-medium text-slate-700 mb-1">Pay Structure</label>
                       <select
                         value={newProject.payStructure}
@@ -1162,7 +1168,7 @@ export default function BranchManagement() {
                         <option value="8+4">8+4 Structure</option>
                       </select>
                     </div>
-                    <div>
+                    <div className="hidden">
                       <label className="block text-xs font-medium text-slate-700 mb-1">Custom Normal OT Multiplier (Optional)</label>
                       <input
                         type="number"
@@ -1180,7 +1186,7 @@ export default function BranchManagement() {
                         If set, this overrides the default Normal Day OT multiplier.
                       </p>
                     </div>
-                    <div>
+                    <div className="hidden">
                       <label className="block text-xs font-medium text-slate-700 mb-1">Target Gross Salary (RM) for Preview Days</label>
                       <input
                         type="number"
@@ -1214,7 +1220,7 @@ export default function BranchManagement() {
                       </p>
                     </div>
                     
-                    <div className="col-span-1 sm:col-span-2 mt-2">
+                    <div className="hidden col-span-1 sm:col-span-2 mt-2">
                       <h6 className="text-xs font-semibold text-slate-700 mb-2 flex items-center gap-1">
                         <Table2 className="w-4 h-4 text-blue-500" />
                         Preview: {newProject.payStructure} Multiplier Table
@@ -1227,8 +1233,8 @@ export default function BranchManagement() {
                               <th className="px-3 py-2 text-left font-medium text-slate-600">Hourly Payment Rate</th>
                               <th className="px-3 py-2 text-left font-medium text-slate-600">Multiplier</th>
                               <th className="px-3 py-2 text-left font-medium text-slate-600">Hours</th>
-                              <th className="px-3 py-2 text-left font-medium text-slate-600">Days (Preview)</th>
-                              <th className="px-3 py-2 text-left font-medium text-slate-600">Total Estimated Goal (RM)</th>
+                              <th className="px-3 py-2 text-left font-medium text-slate-600">Days</th>
+                              <th className="px-3 py-2 text-left font-medium text-slate-600">Total</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
@@ -1258,7 +1264,7 @@ export default function BranchManagement() {
                                 const hours = Number(row.hours || 0);
                                 const standardMultiplier = Number(row.multiplier || 0);
                                 const effectiveMultiplier = isOverridden ? Number(overrideVal) : standardMultiplier;
-                                const previewDays = getPreviewDays(row.dayType);
+                                const previewDays = row.previewDays == null ? getPreviewDays(row.dayType) : Math.min(31, Math.max(0, Number(row.previewDays) || 0));
                                 const estimatedGoal = previewDays * hourlyRate * hours * effectiveMultiplier;
                                 
                                 return (
@@ -1343,14 +1349,6 @@ export default function BranchManagement() {
                     <div>
                       <p className="font-semibold text-slate-900">{proj.name}</p>
                       <div className="flex flex-wrap items-center gap-2 mt-1">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-slate-100 text-slate-800">
-                          {proj.payStructure}
-                        </span>
-                        {proj.customOtMultiplier && (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800">
-                            Custom OT: {proj.customOtMultiplier}x
-                          </span>
-                        )}
                         <span className="text-xs text-slate-500 ml-1">
                           {employees.filter(e => e.projectId === proj.id).length} Employees
                         </span>

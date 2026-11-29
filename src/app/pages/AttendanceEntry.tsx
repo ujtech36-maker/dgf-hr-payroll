@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { usePayroll, Attendance, AttendanceCycle } from '../context/PayrollContext';
-import { Plus, List, Calendar, Download, Search, CheckSquare, Square, Edit, Eye, Save, Calculator, Lock, FileDown, X, Clock, Printer, AlertTriangle } from 'lucide-react';
+import { Plus, List, Calendar, Download, Search, CheckSquare, Square, Edit, Eye, Save, Calculator, Lock, FileDown, X, Clock, Printer, AlertTriangle, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useBlocker } from 'react-router-dom';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -16,6 +16,7 @@ export default function AttendanceEntry() {
     employees,
     branches,
     attendance,
+    dailyAttendance,
     advances,
     settings,
     saveAttendance,
@@ -24,7 +25,8 @@ export default function AttendanceEntry() {
     attendanceCycles,
     createAttendanceCycle,
     getAttendanceCycle,
-    getMonthlyAttendance
+    getMonthlyAttendance,
+    emptyAttendanceMonth,
   } = usePayroll();
 
   const [activeView, setActiveView] = useState<'entry' | 'history'>('entry');
@@ -50,6 +52,7 @@ export default function AttendanceEntry() {
   const [modifiedEmployees, setModifiedEmployeesState] = useState<Set<string>>(new Set());
   const [showNavigationDialog, setShowNavigationDialog] = useState(false);
   const [showTimesheet, setShowTimesheet] = useState(false);
+  const [showEmptyMonthConfirm, setShowEmptyMonthConfirm] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const employeesPerPage = 10;
 
@@ -456,6 +459,19 @@ export default function AttendanceEntry() {
   };
 
   const currentCycle = getAttendanceCycle(selectedMonth, selectedBranch === 'ALL' ? undefined : selectedBranch);
+  const hasAttendanceForSelectedMonth = attendance.some(record => record.month === selectedMonth)
+    || dailyAttendance.some(record => record.date.startsWith(selectedMonth));
+
+  const handleEmptyAttendanceMonth = async () => {
+    try {
+      await emptyAttendanceMonth(selectedMonth);
+      setSelectedEmployees(new Set());
+      setShowEmptyMonthConfirm(false);
+      toast.success(`Attendance records for ${formatMonthDisplay(selectedMonth)} were emptied.`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to empty attendance for this month.');
+    }
+  };
 
   return (
     <div className="space-y-4 md:space-y-6 min-h-screen bg-slate-50 -m-6 p-6">
@@ -483,6 +499,15 @@ export default function AttendanceEntry() {
           >
             <List className="w-4 h-4" />
             Employee Timesheet
+          </button>
+          <button
+            onClick={() => setShowEmptyMonthConfirm(true)}
+            disabled={!hasAttendanceForSelectedMonth}
+            className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-red-600 text-white hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed"
+            title="Remove all attendance records for the selected month"
+          >
+            <Trash2 className="w-4 h-4" />
+            Empty Month
           </button>
           {/* <button
             onClick={() => setActiveView('history')}
@@ -519,7 +544,7 @@ export default function AttendanceEntry() {
                 >
                   <option value="ALL">All Branches</option>
                   {branches.filter(b => b.status === 'Active').map(branch => (
-                    <option key={branch.code} value={branch.code}>{branch.name}</option>
+                    <option key={branch.code} value={branch.code}>{branch.code} - {branch.name}</option>
                   ))}
                 </select>
 
@@ -559,6 +584,19 @@ export default function AttendanceEntry() {
       )}
 
       {showTimesheet && <EmployeeTimesheet month={selectedMonth} branches={branches} onClose={() => setShowTimesheet(false)} />}
+
+      {showEmptyMonthConfirm && (
+        <ConfirmDialog
+          title="Empty Monthly Attendance"
+          message={`Remove all attendance records for ${formatMonthDisplay(selectedMonth)}?`}
+          warningBox="This deletes the selected month's calendar records and monthly attendance summaries from the database. Employee and payroll records will not be deleted."
+          onConfirm={handleEmptyAttendanceMonth}
+          onCancel={() => setShowEmptyMonthConfirm(false)}
+          confirmText="Yes, Empty Month"
+          cancelText="Cancel"
+          confirmStyle="danger"
+        />
+      )}
 
       {/* Edit Attendance Modal */}
       {editingEmployeeId && editingAttendance && (() => {

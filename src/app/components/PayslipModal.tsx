@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { X, Printer, Download } from 'lucide-react';
 import { Employee, PayrollRecord, Attendance, Branch, usePayroll } from '../context/PayrollContext';
+import { isNepaleseEmployee } from '../utils/employeeDayType';
 
 interface PayslipModalProps {
   employee: Employee;
@@ -16,6 +17,7 @@ function fmt(n: number | undefined) {
 }
 
 export default function PayslipModal({ employee, payroll, attendance, branch, month, onClose }: PayslipModalProps) {
+  const isNepalese = isNepaleseEmployee(employee);
   const printRef = useRef<HTMLDivElement>(null);
   const { dailyAttendance, settings, projects } = usePayroll();
 
@@ -163,9 +165,9 @@ export default function PayslipModal({ employee, payroll, attendance, branch, mo
                 {(() => {
                   const pendapatanList = [
                     { label: 'GAJI', amount: payroll.basicSalary },
+                    { label: 'MONTHLY ALLOWANCE', amount: payroll.monthlyAllowance || 0 },
                     { label: 'KERJA LEBIH MASA', amount: payroll.otPay },
-                    { label: 'CUTI REHAT', amount: payroll.restDayPay },
-                    { label: 'CUTI AM', amount: payroll.publicHolidayPay },
+                    ...(!isNepalese ? [{ label: 'CUTI REHAT', amount: payroll.restDayPay }, { label: 'CUTI AM', amount: payroll.publicHolidayPay }] : []),
                     { label: 'OT GANTI', amount: payroll.otReplacementPay },
                     ...(payroll.reimbursements || []).map(r => ({ label: r.type.toUpperCase(), amount: r.amount }))
                   ];
@@ -173,7 +175,7 @@ export default function PayslipModal({ employee, payroll, attendance, branch, mo
                   const potonganList = [
                     { label: 'KWSP', amount: payroll.epfEmployee },
                     { label: 'PERKESO', amount: payroll.socsoEmployee },
-                    { label: 'SIP', amount: payroll.sipEmployee },
+                    ...(!isNepalese ? [{ label: 'SIP', amount: payroll.sipEmployee }] : []),
                     { label: 'UNPAID DAYS', amount: payroll.salaryDeduction },
                     { label: 'SKBBK', amount: payroll.skbbkEmployee || 0 },
                     ...(payroll.advance ? [{ label: 'POTONGAN PENDAHULUAN', amount: payroll.advance }] : []),
@@ -183,7 +185,7 @@ export default function PayslipModal({ employee, payroll, attendance, branch, mo
                   const carumanList = [
                     { label: 'KWSP', amount: payroll.epfEmployer },
                     { label: 'PERKESO', amount: payroll.socsoEmployer },
-                    { label: 'SIP', amount: payroll.sipEmployer },
+                    ...(!isNepalese ? [{ label: 'SIP', amount: payroll.sipEmployer }] : []),
                     { label: 'SKBBK', amount: payroll.skbbkEmployer || 0 }
                   ];
 
@@ -274,7 +276,7 @@ export default function PayslipModal({ employee, payroll, attendance, branch, mo
                       {fmt(payroll.grossEarnings)} - Unpaid {fmt(payroll.salaryDeduction)} = [{fmt(statutoryBasis)}]<br />
                       According to SOCSO contribution table,<br />
                       - PERKESO: Employee {fmt(payroll.socsoEmployee)} + Employer {fmt(payroll.socsoEmployer)}<br />
-                      - SIP: Employee {fmt(payroll.sipEmployee)} + Employer {fmt(payroll.sipEmployer)}
+                      {!isNepalese && <>- SIP: Employee {fmt(payroll.sipEmployee)} + Employer {fmt(payroll.sipEmployer)}</>}
                     </div>
                   </td>
                   <td style={{ border: 'none', padding: 0 }} />

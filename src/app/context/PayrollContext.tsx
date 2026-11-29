@@ -1,6 +1,8 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { getEPFContribution, getSOCSOContribution, getSIPContribution, getContributionSalary, getGrossContributionSalary } from '../utils/contributionTables';
 import * as db from '../../lib/database';
+import { employeeDayType, isNepaleseEmployee } from '../utils/employeeDayType';
+import { withEmployeeStatusDate } from '../utils/employeeStatus';
 
 const createLocalId = () => {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
@@ -10,6 +12,7 @@ const createLocalId = () => {
 export interface Branch {
   code: string;
   name: string;
+  createdAt?: string;
   location: string;
   state?: string;
   address: string;
@@ -56,6 +59,8 @@ export interface Employee {
   nationality?: string;
   stateCode?: string;
   dateOfJoin?: string;
+  inactiveDate?: string;
+  monthlyAllowance?: number;
   gender?: string;
   telephoneNumber?: string;
   residentialAddress?: string;
@@ -63,6 +68,7 @@ export interface Employee {
   workShift?: string;
   otShift?: string;
   offDay?: string;
+  paymentStructure?: '8+3' | '8+4';
 }
 
 export interface Attendance {
@@ -116,14 +122,21 @@ export interface AdvancePayment {
   attendanceRange: string;
   eligibility: 'Full' | 'Half' | 'None';
   amount: number;
-  status: 'Not Generated' | 'Generated' | 'Approved' | 'Paid' | 'Bank File Generated';
+  status: 'Not Generated' | 'Generated' | 'Approved' | 'Regeneration Needed' | 'Sent to Finance' | 'Paid' | 'Bank File Generated';
   paymentDate?: string;
 }
+
+const LOCKED_ADVANCE_STATUSES: AdvancePayment['status'][] = [
+  'Sent to Finance',
+  'Paid',
+  'Bank File Generated',
+];
 
 export interface PayrollRecord {
   employeeId: string;
   month: string;
   basicSalary: number;
+  monthlyAllowance?: number;
   otPay: number;
   restDayPay: number;
   publicHolidayPay: number;
@@ -173,6 +186,7 @@ export interface WorkDayRate {
   hourlyRate: number;
   multiplier: number;
   hours: number;
+  previewDays?: number;
 }
 
 export interface PayrollSettings {
@@ -225,7 +239,12 @@ interface PayrollContextType {
   advances: AdvancePayment[];
   payrolls: PayrollRecord[];
   settings: PayrollSettings;
+  isLoading: boolean;
+  loadError: string | null;
+  retryLoad: () => void;
   addEmployee: (employee: Employee) => void;
+  addEmployees: (employees: Employee[]) => Promise<boolean>;
+  replaceImportedEmployee: (employee: Employee) => Promise<void>;
   updateEmployee: (id: string, employee: Partial<Employee>) => void;
   deleteEmployee: (id: string) => void;
   archiveEmployee: (id: string) => void;
@@ -238,16 +257,22 @@ interface PayrollContextType {
   saveAttendance: (attendance: Attendance) => void;
   saveDailyAttendance: (records: DailyAttendance[]) => void;
   deleteDailyAttendance: (ids: string[]) => void;
+  emptyAttendanceMonth: (month: string) => Promise<boolean>;
   getMonthlyAttendance: (employeeId: string, month: string) => Attendance;
+  getAdvanceAttendance: (employeeId: string, month: string) => Attendance;
   createAttendanceCycle: (cycle: Omit<AttendanceCycle, 'id' | 'createdDate'>) => void;
   getAttendanceCycle: (month: string, branch?: string) => AttendanceCycle | undefined;
   completeAttendanceCycle: (month: string, branch: string) => void;
   generateAdvances: (month: string, forceRecalculate?: boolean, employeeIds?: string[]) => void;
   createSingleAdvance: (employeeId: string, month: string) => void;
+  regenerateAdvance: (employeeId: string, month: string) => Promise<void>;
   approveAdvance: (employeeId: string, month: string) => void;
+  sendAdvancesToFinance: (employeeIds: string[], month: string) => void;
   payAdvance: (employeeId: string, month: string) => void;
   markAdvanceBankFileGenerated: (employeeId: string, month: string) => void;
   deleteAdvanceRecords: (employeeIds: string[], month: string) => void;
+  revertAdvanceMonth: (month: string) => Promise<boolean>;
+  revertAdvances: (employeeIds: string[], month: string) => Promise<void>;
   generatePayroll: (month: string, branchCode?: string, dryRun?: boolean) => PayrollRecord[] | void;
   finalizePayroll: (employeeId: string, month: string) => void;
   updatePayrollAdjustments: (employeeId: string, month: string, reimbursements: {type: string, amount: number}[], uniformDeduction: number) => void;
@@ -257,484 +282,14 @@ interface PayrollContextType {
   generatePaymentList: (employeeIds: string[], month: string) => void;
   confirmPayment: (employeeIds: string[], month: string) => void;
   markAsPaid: (employeeIds: string[], month: string) => void;
+  submitPayrollToFinance: (employeeIds: string[], month: string) => void;
   revertPayrollToDraft: (employeeId: string, month: string) => void;
-  updateSettings: (settings: Partial<PayrollSettings>) => void;
+  updateSettings: (settings: Partial<PayrollSettings>) => Promise<void>;
   getCalculatedAttendance: (employeeId: string, month: string) => Attendance;
 }
 
 const PayrollContext = createContext<PayrollContextType | undefined>(undefined);
 
-const initialEmployees: Employee[] = [
-  {
-    id: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d',
-    employeeNo: '14537',
-    fullName: 'Muhammad Akmal Bin Razak',
-    icNumber: '920315-14-5237',
-    position: 'Static Guard',
-    branch: 'PPU IKS Simpang Ampat',
-    branchCode: 'PPU-SA',
-    basicSalary: 1700,
-    bankName: 'PBB',
-    accountNumber: '3456789012',
-    epfNumber: 'EP0145370',
-    socsoNumber: 'SO0145370',
-    status: 'Active',
-    createdDate: '2025-12-01', // Before Jan 2026, so appears in all months
-  },
-  {
-    id: 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e',
-    employeeNo: '14635',
-    fullName: 'Ahmad Danish Bin Kamarul',
-    icNumber: '931122-10-4823',
-    position: 'Static Guard',
-    branch: 'PPU HalalHub Batu Kawan',
-    branchCode: 'PPU-BK',
-    basicSalary: 1700,
-    bankName: 'BSN',
-    accountNumber: '1234567890',
-    epfNumber: 'EP0146350',
-    socsoNumber: 'SO0146350',
-    status: 'Active',
-    createdDate: '2025-12-01',
-  },
-  {
-    id: 'c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f',
-    employeeNo: '14636',
-    fullName: 'Muhammad Firdaus Bin Rahman',
-    icNumber: '940520-08-3914',
-    position: 'Static Guard',
-    branch: 'PPU IKS Simpang Ampat',
-    branchCode: 'PPU-SA',
-    basicSalary: 1700,
-    bankName: 'Maybank',
-    accountNumber: '1567890123',
-    epfNumber: 'EP0146360',
-    socsoNumber: 'SO0146360',
-    status: 'Active',
-    createdDate: '2025-12-01',
-  },
-  {
-    id: 'd4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a',
-    employeeNo: '14637',
-    fullName: 'Mohd Hafiz Bin Salleh',
-    icNumber: '950807-12-6742',
-    position: 'Static Guard',
-    branch: 'PPU HalalHub Batu Kawan',
-    branchCode: 'PPU-BK',
-    basicSalary: 1700,
-    bankName: 'CIMB',
-    accountNumber: '8012345678',
-    epfNumber: 'EP0146370',
-    socsoNumber: 'SO0146370',
-    status: 'Active',
-    createdDate: '2025-12-01',
-  },
-  {
-    id: 'e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b',
-    employeeNo: '14638',
-    fullName: 'Ahmad Syafiq Bin Roslan',
-    icNumber: '960214-03-5128',
-    position: 'Static Guard',
-    branch: 'PPU HalalHub Batu Kawan',
-    branchCode: 'PPU-BK',
-    basicSalary: 1700,
-    bankName: 'RHB',
-    accountNumber: '2345678901',
-    epfNumber: 'EP0146380',
-    socsoNumber: 'SO0146380',
-    status: 'Active',
-    createdDate: '2025-12-01',
-  },
-  {
-    id: 'f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c',
-    employeeNo: '14639',
-    fullName: 'Syed Amirul Hakim Bin Syed Azlan',
-    icNumber: '971103-14-2847',
-    position: 'Static Guard',
-    branch: 'PPU IKS Simpang Ampat',
-    branchCode: 'PPU-SA',
-    basicSalary: 1700,
-    bankName: 'Public Bank',
-    accountNumber: '4567890123',
-    epfNumber: 'EP0146390',
-    socsoNumber: 'SO0146390',
-    status: 'Active',
-    createdDate: '2025-12-01',
-  },
-  {
-    id: 'test-dummy-001-test-dummy-001-test',
-    employeeNo: '14999',
-    fullName: 'Test Dummy Employee',
-    icNumber: '950101-14-1234',
-    position: 'Static Guard',
-    branch: 'PPU HalalHub Batu Kawan',
-    branchCode: 'PPU-BK',
-    basicSalary: 1700,
-    bankName: 'CIMB',
-    accountNumber: '9999888877',
-    epfNumber: 'EP0149990',
-    socsoNumber: 'SO0149990',
-    status: 'Active',
-    createdDate: '2025-12-01',
-  },
-];
-
-const initialAttendance: Attendance[] = [
-  // JANUARY 2026
-  { employeeId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', month: '2026-01', attendanceDays: 8, otHours: 52, restDayHours: 12, publicHolidayHours: 6, otReplacement: 0, unpaidDays: 2 },
-  { employeeId: 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e', month: '2026-01', attendanceDays: 9, otHours: 48, restDayHours: 16, publicHolidayHours: 8, otReplacement: 1, unpaidDays: 0 },
-  { employeeId: 'c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f', month: '2026-01', attendanceDays: 7, otHours: 36, restDayHours: 9, publicHolidayHours: 4.5, otReplacement: 0, unpaidDays: 3 },
-  { employeeId: 'd4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a', month: '2026-01', attendanceDays: 9, otHours: 56, restDayHours: 14, publicHolidayHours: 7, otReplacement: 1, unpaidDays: 1 },
-  { employeeId: 'e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b', month: '2026-01', attendanceDays: 10, otHours: 60, restDayHours: 18, publicHolidayHours: 9, otReplacement: 2, unpaidDays: 0 },
-  { employeeId: 'f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c', month: '2026-01', attendanceDays: 8, otHours: 44, restDayHours: 11, publicHolidayHours: 5.5, otReplacement: 0, unpaidDays: 2 },
-
-  // FEBRUARY 2026
-  { employeeId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', month: '2026-02', attendanceDays: 9, otHours: 58, restDayHours: 15, publicHolidayHours: 7.5, otReplacement: 1, unpaidDays: 1 },
-  { employeeId: 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e', month: '2026-02', attendanceDays: 10, otHours: 64, restDayHours: 20, publicHolidayHours: 10, otReplacement: 2, unpaidDays: 0 },
-  { employeeId: 'c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f', month: '2026-02', attendanceDays: 5, otHours: 28, restDayHours: 6, publicHolidayHours: 3, otReplacement: 0, unpaidDays: 5 },
-  { employeeId: 'd4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a', month: '2026-02', attendanceDays: 8, otHours: 50, restDayHours: 13, publicHolidayHours: 6.5, otReplacement: 0, unpaidDays: 2 },
-  { employeeId: 'e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b', month: '2026-02', attendanceDays: 9, otHours: 54, restDayHours: 17, publicHolidayHours: 8.5, otReplacement: 1, unpaidDays: 1 },
-  { employeeId: 'f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c', month: '2026-02', attendanceDays: 7, otHours: 40, restDayHours: 10, publicHolidayHours: 5, otReplacement: 0, unpaidDays: 3 },
-
-  // MARCH 2026
-  { employeeId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', month: '2026-03', attendanceDays: 10, otHours: 62, restDayHours: 16, publicHolidayHours: 8, otReplacement: 1, unpaidDays: 0 },
-  { employeeId: 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e', month: '2026-03', attendanceDays: 9, otHours: 56, restDayHours: 18, publicHolidayHours: 9, otReplacement: 2, unpaidDays: 1 },
-  { employeeId: 'c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f', month: '2026-03', attendanceDays: 8, otHours: 42, restDayHours: 12, publicHolidayHours: 6, otReplacement: 0, unpaidDays: 2 },
-  { employeeId: 'd4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a', month: '2026-03', attendanceDays: 10, otHours: 58, restDayHours: 15, publicHolidayHours: 7.5, otReplacement: 1, unpaidDays: 0 },
-  { employeeId: 'e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b', month: '2026-03', attendanceDays: 8, otHours: 52, restDayHours: 14, publicHolidayHours: 7, otReplacement: 0, unpaidDays: 2 },
-  { employeeId: 'f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c', month: '2026-03', attendanceDays: 9, otHours: 48, restDayHours: 13, publicHolidayHours: 6.5, otReplacement: 1, unpaidDays: 1 },
-
-  // APRIL 2026
-  { employeeId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', month: '2026-04', attendanceDays: 8, otHours: 60, restDayHours: 9, publicHolidayHours: 3, otReplacement: 0, unpaidDays: 2 },
-  { employeeId: 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e', month: '2026-04', attendanceDays: 10, otHours: 43, restDayHours: 17, publicHolidayHours: 10, otReplacement: 2, unpaidDays: 0 },
-  { employeeId: 'c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f', month: '2026-04', attendanceDays: 6, otHours: 18, restDayHours: 3, publicHolidayHours: 0, otReplacement: 0, unpaidDays: 4 },
-  { employeeId: 'd4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a', month: '2026-04', attendanceDays: 9, otHours: 48, restDayHours: 12, publicHolidayHours: 6, otReplacement: 1, unpaidDays: 1 },
-  { employeeId: 'e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b', month: '2026-04', attendanceDays: 8, otHours: 36, restDayHours: 15, publicHolidayHours: 9, otReplacement: 0, unpaidDays: 2 },
-  { employeeId: 'f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c', month: '2026-04', attendanceDays: 7, otHours: 24, restDayHours: 6, publicHolidayHours: 3, otReplacement: 1, unpaidDays: 3 },
-  // DUMMY TEST EMPLOYEE - has attendance but NO advance generated yet
-  { employeeId: 'test-dummy-001-test-dummy-001-test', month: '2026-04', attendanceDays: 8, otHours: 50, restDayHours: 10, publicHolidayHours: 5, otReplacement: 0, unpaidDays: 2 },
-];
-
-const initialAttendanceCycles: AttendanceCycle[] = [
-  {
-    id: '10c7e3f0-a1b2-4c5d-8e9f-0a1b2c3d4e5f',
-    month: '2026-01',
-    branch: 'ALL',
-    status: 'Completed',
-    createdDate: '2026-01-02',
-    completedDate: '2026-01-11',
-    generatedFor: 'All Active Employees',
-    copiedFromPreviousMonth: false,
-  },
-  {
-    id: '20c7e3f0-a1b2-4c5d-8e9f-0a1b2c3d4e5f',
-    month: '2026-02',
-    branch: 'ALL',
-    status: 'Completed',
-    createdDate: '2026-02-01',
-    completedDate: '2026-02-10',
-    generatedFor: 'All Active Employees',
-    copiedFromPreviousMonth: true,
-  },
-  {
-    id: '30c7e3f0-a1b2-4c5d-8e9f-0a1b2c3d4e5f',
-    month: '2026-03',
-    branch: 'ALL',
-    status: 'Completed',
-    createdDate: '2026-03-01',
-    completedDate: '2026-03-11',
-    generatedFor: 'All Active Employees',
-    copiedFromPreviousMonth: true,
-  },
-  {
-    id: '40c7e3f0-a1b2-4c5d-8e9f-0a1b2c3d4e5f',
-    month: '2026-04',
-    branch: 'ALL',
-    status: 'Attendance Completed',
-    createdDate: '2026-04-01',
-    completedDate: '2026-04-11',
-    generatedFor: 'All Active Employees',
-    copiedFromPreviousMonth: true,
-  },
-];
-
-const initialAdvances: AdvancePayment[] = [
-  // JANUARY 2026 (All Paid)
-  { employeeId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', month: '2026-01', attendanceRange: '1st-10th Jan 2026', eligibility: 'Full', amount: 400.00, status: 'Paid', paymentDate: '2026-01-20' },
-  { employeeId: 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e', month: '2026-01', attendanceRange: '1st-10th Jan 2026', eligibility: 'Full', amount: 400.00, status: 'Paid', paymentDate: '2026-01-20' },
-  { employeeId: 'c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f', month: '2026-01', attendanceRange: '1st-10th Jan 2026', eligibility: 'Full', amount: 400.00, status: 'Paid', paymentDate: '2026-01-20' },
-  { employeeId: 'd4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a', month: '2026-01', attendanceRange: '1st-10th Jan 2026', eligibility: 'Full', amount: 400.00, status: 'Paid', paymentDate: '2026-01-20' },
-  { employeeId: 'e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b', month: '2026-01', attendanceRange: '1st-10th Jan 2026', eligibility: 'Full', amount: 400.00, status: 'Paid', paymentDate: '2026-01-20' },
-  { employeeId: 'f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c', month: '2026-01', attendanceRange: '1st-10th Jan 2026', eligibility: 'Full', amount: 400.00, status: 'Paid', paymentDate: '2026-01-20' },
-
-  // FEBRUARY 2026 (All Paid)
-  { employeeId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', month: '2026-02', attendanceRange: '1st-10th Feb 2026', eligibility: 'Full', amount: 400.00, status: 'Paid', paymentDate: '2026-02-20' },
-  { employeeId: 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e', month: '2026-02', attendanceRange: '1st-10th Feb 2026', eligibility: 'Full', amount: 400.00, status: 'Paid', paymentDate: '2026-02-20' },
-  { employeeId: 'c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f', month: '2026-02', attendanceRange: '1st-10th Feb 2026', eligibility: 'Half', amount: 250.00, status: 'Paid', paymentDate: '2026-02-20' },
-  { employeeId: 'd4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a', month: '2026-02', attendanceRange: '1st-10th Feb 2026', eligibility: 'Full', amount: 400.00, status: 'Paid', paymentDate: '2026-02-20' },
-  { employeeId: 'e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b', month: '2026-02', attendanceRange: '1st-10th Feb 2026', eligibility: 'Full', amount: 400.00, status: 'Paid', paymentDate: '2026-02-20' },
-  { employeeId: 'f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c', month: '2026-02', attendanceRange: '1st-10th Feb 2026', eligibility: 'Full', amount: 400.00, status: 'Paid', paymentDate: '2026-02-20' },
-
-  // MARCH 2026 (Mix of Approved and Paid)
-  { employeeId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', month: '2026-03', attendanceRange: '1st-10th Mar 2026', eligibility: 'Full', amount: 400.00, status: 'Paid', paymentDate: '2026-03-20' },
-  { employeeId: 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e', month: '2026-03', attendanceRange: '1st-10th Mar 2026', eligibility: 'Full', amount: 400.00, status: 'Paid', paymentDate: '2026-03-20' },
-  { employeeId: 'c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f', month: '2026-03', attendanceRange: '1st-10th Mar 2026', eligibility: 'Full', amount: 400.00, status: 'Paid', paymentDate: '2026-03-20' },
-  { employeeId: 'd4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a', month: '2026-03', attendanceRange: '1st-10th Mar 2026', eligibility: 'Full', amount: 400.00, status: 'Approved', paymentDate: '2026-03-20' },
-  { employeeId: 'e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b', month: '2026-03', attendanceRange: '1st-10th Mar 2026', eligibility: 'Full', amount: 400.00, status: 'Approved', paymentDate: '2026-03-20' },
-  { employeeId: 'f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c', month: '2026-03', attendanceRange: '1st-10th Mar 2026', eligibility: 'Full', amount: 400.00, status: 'Approved', paymentDate: '2026-03-20' },
-
-  // APRIL 2026 (Current month - Approved)
-  { employeeId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', month: '2026-04', attendanceRange: '1st-10th Apr 2026', eligibility: 'Full', amount: 400.00, status: 'Approved', paymentDate: '2026-04-20' },
-  { employeeId: 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e', month: '2026-04', attendanceRange: '1st-10th Apr 2026', eligibility: 'Full', amount: 400.00, status: 'Approved', paymentDate: '2026-04-20' },
-  { employeeId: 'c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f', month: '2026-04', attendanceRange: '1st-10th Apr 2026', eligibility: 'Half', amount: 250.00, status: 'Approved', paymentDate: '2026-04-20' },
-  { employeeId: 'd4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a', month: '2026-04', attendanceRange: '1st-10th Apr 2026', eligibility: 'Full', amount: 400.00, status: 'Approved', paymentDate: '2026-04-20' },
-  { employeeId: 'e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b', month: '2026-04', attendanceRange: '1st-10th Apr 2026', eligibility: 'Full', amount: 400.00, status: 'Approved', paymentDate: '2026-04-20' },
-  { employeeId: 'f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c', month: '2026-04', attendanceRange: '1st-10th Apr 2026', eligibility: 'Full', amount: 400.00, status: 'Approved', paymentDate: '2026-04-20' },
-];
-
-const initialPayrolls: PayrollRecord[] = [
-  // JANUARY 2026 (All Paid)
-  {
-    employeeId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', month: '2026-01', basicSalary: 1700.00, otPay: 390.00, restDayPay: 180.00,
-    publicHolidayPay: 135.00, otReplacementPay: 0.00, grossEarnings: 2405.00, grossSalary: 2405.00,
-    epfEmployee: 165.00, socsoEmployee: 11.25, sipEmployee: 4.50, advance: 400.00,
-    salaryDeduction: 130.77, totalDeduction: 711.52, netSalary: 1693.48,
-    epfEmployer: 195.00, socsoEmployer: 39.40, sipEmployer: 4.50,
-    status: 'Paid', paymentMethod: 'Bank Transfer', paymentDate: '2026-02-07', paymentReference: 'DGF-JAN2026-001'
-  },
-  {
-    employeeId: 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e', month: '2026-01', basicSalary: 1700.00, otPay: 360.00, restDayPay: 240.00,
-    publicHolidayPay: 180.00, otReplacementPay: 65.38, grossEarnings: 2545.38, grossSalary: 2545.38,
-    epfEmployee: 178.00, socsoEmployee: 12.50, sipEmployee: 5.00, advance: 400.00,
-    salaryDeduction: 0.00, totalDeduction: 595.50, netSalary: 1949.88,
-    epfEmployer: 210.00, socsoEmployer: 43.75, sipEmployer: 5.00,
-    status: 'Paid', paymentMethod: 'Bank Transfer', paymentDate: '2026-02-07', paymentReference: 'DGF-JAN2026-002'
-  },
-  {
-    employeeId: 'c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f', month: '2026-01', basicSalary: 1700.00, otPay: 270.00, restDayPay: 135.00,
-    publicHolidayPay: 101.25, otReplacementPay: 0.00, grossEarnings: 2206.25, grossSalary: 2206.25,
-    epfEmployee: 152.00, socsoEmployee: 10.25, sipEmployee: 4.10, advance: 400.00,
-    salaryDeduction: 196.15, totalDeduction: 762.50, netSalary: 1443.75,
-    epfEmployer: 180.00, socsoEmployer: 35.85, sipEmployer: 4.10,
-    status: 'Paid', paymentMethod: 'Bank Transfer', paymentDate: '2026-02-07', paymentReference: 'DGF-JAN2026-003'
-  },
-  {
-    employeeId: 'd4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a', month: '2026-01', basicSalary: 1700.00, otPay: 420.00, restDayPay: 210.00,
-    publicHolidayPay: 157.50, otReplacementPay: 65.38, grossEarnings: 2552.88, grossSalary: 2552.88,
-    epfEmployee: 179.00, socsoEmployee: 12.50, sipEmployee: 5.00, advance: 400.00,
-    salaryDeduction: 65.38, totalDeduction: 661.88, netSalary: 1891.00,
-    epfEmployer: 211.00, socsoEmployer: 43.75, sipEmployer: 5.00,
-    status: 'Paid', paymentMethod: 'Bank Transfer', paymentDate: '2026-02-07', paymentReference: 'DGF-JAN2026-004'
-  },
-  {
-    employeeId: 'e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b', month: '2026-01', basicSalary: 1700.00, otPay: 450.00, restDayPay: 270.00,
-    publicHolidayPay: 202.50, otReplacementPay: 130.77, grossEarnings: 2753.27, grossSalary: 2753.27,
-    epfEmployee: 195.00, socsoEmployee: 13.75, sipEmployee: 5.50, advance: 400.00,
-    salaryDeduction: 0.00, totalDeduction: 614.25, netSalary: 2139.02,
-    epfEmployer: 230.00, socsoEmployer: 48.15, sipEmployer: 5.50,
-    status: 'Paid', paymentMethod: 'Bank Transfer', paymentDate: '2026-02-07', paymentReference: 'DGF-JAN2026-005'
-  },
-  {
-    employeeId: 'f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c', month: '2026-01', basicSalary: 1700.00, otPay: 330.00, restDayPay: 165.00,
-    publicHolidayPay: 123.75, otReplacementPay: 0.00, grossEarnings: 2318.75, grossSalary: 2318.75,
-    epfEmployee: 160.00, socsoEmployee: 10.75, sipEmployee: 4.30, advance: 400.00,
-    salaryDeduction: 130.77, totalDeduction: 705.82, netSalary: 1612.93,
-    epfEmployer: 189.00, socsoEmployer: 37.65, sipEmployer: 4.30,
-    status: 'Paid', paymentMethod: 'Bank Transfer', paymentDate: '2026-02-07', paymentReference: 'DGF-JAN2026-006'
-  },
-
-  // FEBRUARY 2026 (All Paid)
-  {
-    employeeId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', month: '2026-02', basicSalary: 1700.00, otPay: 435.00, restDayPay: 225.00,
-    publicHolidayPay: 168.75, otReplacementPay: 65.38, grossEarnings: 2594.13, grossSalary: 2594.13,
-    epfEmployee: 181.00, socsoEmployee: 12.75, sipEmployee: 5.10, advance: 400.00,
-    salaryDeduction: 65.38, totalDeduction: 664.23, netSalary: 1929.90,
-    epfEmployer: 214.00, socsoEmployer: 44.65, sipEmployer: 5.10,
-    status: 'Paid', paymentMethod: 'Bank Transfer', paymentDate: '2026-03-07', paymentReference: 'DGF-FEB2026-001'
-  },
-  {
-    employeeId: 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e', month: '2026-02', basicSalary: 1700.00, otPay: 480.00, restDayPay: 300.00,
-    publicHolidayPay: 225.00, otReplacementPay: 130.77, grossEarnings: 2835.77, grossSalary: 2835.77,
-    epfEmployee: 203.00, socsoEmployee: 14.25, sipEmployee: 5.70, advance: 400.00,
-    salaryDeduction: 0.00, totalDeduction: 622.95, netSalary: 2212.82,
-    epfEmployer: 240.00, socsoEmployer: 49.90, sipEmployer: 5.70,
-    status: 'Paid', paymentMethod: 'Bank Transfer', paymentDate: '2026-03-07', paymentReference: 'DGF-FEB2026-002'
-  },
-  {
-    employeeId: 'c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f', month: '2026-02', basicSalary: 1700.00, otPay: 210.00, restDayPay: 90.00,
-    publicHolidayPay: 67.50, otReplacementPay: 0.00, grossEarnings: 2067.50, grossSalary: 2067.50,
-    epfEmployee: 141.00, socsoEmployee: 9.50, sipEmployee: 3.80, advance: 250.00,
-    salaryDeduction: 326.92, totalDeduction: 731.22, netSalary: 1336.28,
-    epfEmployer: 167.00, socsoEmployer: 33.25, sipEmployer: 3.80,
-    status: 'Paid', paymentMethod: 'Bank Transfer', paymentDate: '2026-03-07', paymentReference: 'DGF-FEB2026-003'
-  },
-  {
-    employeeId: 'd4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a', month: '2026-02', basicSalary: 1700.00, otPay: 375.00, restDayPay: 195.00,
-    publicHolidayPay: 146.25, otReplacementPay: 0.00, grossEarnings: 2416.25, grossSalary: 2416.25,
-    epfEmployee: 166.00, socsoEmployee: 11.50, sipEmployee: 4.60, advance: 400.00,
-    salaryDeduction: 130.77, totalDeduction: 712.87, netSalary: 1703.38,
-    epfEmployer: 196.00, socsoEmployer: 40.25, sipEmployer: 4.60,
-    status: 'Paid', paymentMethod: 'Bank Transfer', paymentDate: '2026-03-07', paymentReference: 'DGF-FEB2026-004'
-  },
-  {
-    employeeId: 'e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b', month: '2026-02', basicSalary: 1700.00, otPay: 405.00, restDayPay: 255.00,
-    publicHolidayPay: 191.25, otReplacementPay: 65.38, grossEarnings: 2616.63, grossSalary: 2616.63,
-    epfEmployee: 182.00, socsoEmployee: 12.85, sipEmployee: 5.15, advance: 400.00,
-    salaryDeduction: 65.38, totalDeduction: 665.38, netSalary: 1951.25,
-    epfEmployer: 215.00, socsoEmployer: 44.95, sipEmployer: 5.15,
-    status: 'Paid', paymentMethod: 'Bank Transfer', paymentDate: '2026-03-07', paymentReference: 'DGF-FEB2026-005'
-  },
-  {
-    employeeId: 'f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c', month: '2026-02', basicSalary: 1700.00, otPay: 300.00, restDayPay: 150.00,
-    publicHolidayPay: 112.50, otReplacementPay: 0.00, grossEarnings: 2262.50, grossSalary: 2262.50,
-    epfEmployee: 156.00, socsoEmployee: 10.50, sipEmployee: 4.20, advance: 400.00,
-    salaryDeduction: 196.15, totalDeduction: 766.85, netSalary: 1495.65,
-    epfEmployer: 184.00, socsoEmployer: 36.75, sipEmployer: 4.20,
-    status: 'Paid', paymentMethod: 'Bank Transfer', paymentDate: '2026-03-07', paymentReference: 'DGF-FEB2026-006'
-  },
-
-  // MARCH 2026 (Mix of Finalized and Paid)
-  {
-    employeeId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', month: '2026-03', basicSalary: 1700.00, otPay: 465.00, restDayPay: 240.00,
-    publicHolidayPay: 180.00, otReplacementPay: 65.38, grossEarnings: 2650.38, grossSalary: 2650.38,
-    epfEmployee: 185.00, socsoEmployee: 13.00, sipEmployee: 5.20, advance: 400.00,
-    salaryDeduction: 0.00, totalDeduction: 603.20, netSalary: 2047.18,
-    epfEmployer: 218.00, socsoEmployer: 45.50, sipEmployer: 5.20,
-    status: 'Paid', paymentMethod: 'Bank Transfer', paymentDate: '2026-04-07', paymentReference: 'DGF-MAR2026-001'
-  },
-  {
-    employeeId: 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e', month: '2026-03', basicSalary: 1700.00, otPay: 420.00, restDayPay: 270.00,
-    publicHolidayPay: 202.50, otReplacementPay: 130.77, grossEarnings: 2723.27, grossSalary: 2723.27,
-    epfEmployee: 193.00, socsoEmployee: 13.50, sipEmployee: 5.40, advance: 400.00,
-    salaryDeduction: 65.38, totalDeduction: 677.28, netSalary: 2045.99,
-    epfEmployer: 228.00, socsoEmployer: 47.25, sipEmployer: 5.40,
-    status: 'Paid', paymentMethod: 'Bank Transfer', paymentDate: '2026-04-07', paymentReference: 'DGF-MAR2026-002'
-  },
-  {
-    employeeId: 'c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f', month: '2026-03', basicSalary: 1700.00, otPay: 315.00, restDayPay: 180.00,
-    publicHolidayPay: 135.00, otReplacementPay: 0.00, grossEarnings: 2330.00, grossSalary: 2330.00,
-    epfEmployee: 161.00, socsoEmployee: 10.75, sipEmployee: 4.30, advance: 400.00,
-    salaryDeduction: 130.77, totalDeduction: 706.82, netSalary: 1623.18,
-    epfEmployer: 190.00, socsoEmployer: 37.65, sipEmployer: 4.30,
-    status: 'Paid', paymentMethod: 'Bank Transfer', paymentDate: '2026-04-07', paymentReference: 'DGF-MAR2026-003'
-  },
-  {
-    employeeId: 'd4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a', month: '2026-03', basicSalary: 1700.00, otPay: 435.00, restDayPay: 225.00,
-    publicHolidayPay: 168.75, otReplacementPay: 65.38, grossEarnings: 2594.13, grossSalary: 2594.13,
-    epfEmployee: 181.00, socsoEmployee: 12.75, sipEmployee: 5.10, advance: 400.00,
-    salaryDeduction: 0.00, totalDeduction: 598.85, netSalary: 1995.28,
-    epfEmployer: 214.00, socsoEmployer: 44.65, sipEmployer: 5.10,
-    status: 'Finalized', paymentMethod: 'Bank Transfer', paymentReference: 'DGF-MAR2026-004'
-  },
-  {
-    employeeId: 'e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b', month: '2026-03', basicSalary: 1700.00, otPay: 390.00, restDayPay: 210.00,
-    publicHolidayPay: 157.50, otReplacementPay: 0.00, grossEarnings: 2457.50, grossSalary: 2457.50,
-    epfEmployee: 169.00, socsoEmployee: 11.75, sipEmployee: 4.70, advance: 400.00,
-    salaryDeduction: 130.77, totalDeduction: 716.22, netSalary: 1741.28,
-    epfEmployer: 200.00, socsoEmployer: 41.15, sipEmployer: 4.70,
-    status: 'Finalized', paymentMethod: 'Bank Transfer', paymentReference: 'DGF-MAR2026-005'
-  },
-  {
-    employeeId: 'f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c', month: '2026-03', basicSalary: 1700.00, otPay: 360.00, restDayPay: 195.00,
-    publicHolidayPay: 146.25, otReplacementPay: 65.38, grossEarnings: 2466.63, grossSalary: 2466.63,
-    epfEmployee: 170.00, socsoEmployee: 11.75, sipEmployee: 4.70, advance: 400.00,
-    salaryDeduction: 65.38, totalDeduction: 651.83, netSalary: 1814.80,
-    epfEmployer: 201.00, socsoEmployer: 41.15, sipEmployer: 4.70,
-    status: 'Finalized', paymentMethod: 'Bank Transfer', paymentReference: 'DGF-MAR2026-006'
-  },
-
-  // APRIL 2026 (Current month - Draft status)
-  {
-    employeeId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', month: '2026-04', basicSalary: 1700.00, otPay: 450.00, restDayPay: 135.00,
-    publicHolidayPay: 67.50, otReplacementPay: 0.00, grossEarnings: 2352.50, grossSalary: 2352.50,
-    epfEmployee: 162.00, socsoEmployee: 10.75, sipEmployee: 4.30, advance: 400.00,
-    salaryDeduction: 130.77, totalDeduction: 707.82, netSalary: 1644.68,
-    epfEmployer: 191.00, socsoEmployer: 37.65, sipEmployer: 4.30,
-    status: 'Draft'
-  },
-  {
-    employeeId: 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e', month: '2026-04', basicSalary: 1700.00, otPay: 322.50, restDayPay: 255.00,
-    publicHolidayPay: 225.00, otReplacementPay: 130.77, grossEarnings: 2633.27, grossSalary: 2633.27,
-    epfEmployee: 184.00, socsoEmployee: 12.75, sipEmployee: 5.10, advance: 400.00,
-    salaryDeduction: 0.00, totalDeduction: 601.85, netSalary: 2031.42,
-    epfEmployer: 217.00, socsoEmployer: 44.65, sipEmployer: 5.10,
-    status: 'Draft'
-  },
-  {
-    employeeId: 'c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f', month: '2026-04', basicSalary: 1700.00, otPay: 135.00, restDayPay: 45.00,
-    publicHolidayPay: 0.00, otReplacementPay: 0.00, grossEarnings: 1880.00, grossSalary: 1880.00,
-    epfEmployee: 128.00, socsoEmployee: 8.75, sipEmployee: 3.50, advance: 250.00,
-    salaryDeduction: 261.54, totalDeduction: 651.79, netSalary: 1228.21,
-    epfEmployer: 151.00, socsoEmployer: 30.60, sipEmployer: 3.50,
-    status: 'Draft'
-  },
-  {
-    employeeId: 'd4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a', month: '2026-04', basicSalary: 1700.00, otPay: 360.00, restDayPay: 180.00,
-    publicHolidayPay: 135.00, otReplacementPay: 65.38, grossEarnings: 2440.38, grossSalary: 2440.38,
-    epfEmployee: 168.00, socsoEmployee: 11.50, sipEmployee: 4.60, advance: 400.00,
-    salaryDeduction: 65.38, totalDeduction: 649.48, netSalary: 1790.90,
-    epfEmployer: 199.00, socsoEmployer: 40.25, sipEmployer: 4.60,
-    status: 'Draft'
-  },
-  {
-    employeeId: 'e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b', month: '2026-04', basicSalary: 1700.00, otPay: 270.00, restDayPay: 225.00,
-    publicHolidayPay: 202.50, otReplacementPay: 0.00, grossEarnings: 2397.50, grossSalary: 2397.50,
-    epfEmployee: 165.00, socsoEmployee: 11.25, sipEmployee: 4.50, advance: 400.00,
-    salaryDeduction: 130.77, totalDeduction: 711.52, netSalary: 1685.98,
-    epfEmployer: 195.00, socsoEmployer: 39.40, sipEmployer: 4.50,
-    status: 'Draft'
-  },
-  {
-    employeeId: 'f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c', month: '2026-04', basicSalary: 1700.00, otPay: 180.00, restDayPay: 90.00,
-    publicHolidayPay: 67.50, otReplacementPay: 65.38, grossEarnings: 2102.88, grossSalary: 2102.88,
-    epfEmployee: 145.00, socsoEmployee: 9.75, sipEmployee: 3.90, advance: 400.00,
-    salaryDeduction: 196.15, totalDeduction: 754.80, netSalary: 1348.08,
-    epfEmployer: 171.00, socsoEmployer: 34.15, sipEmployer: 3.90,
-    status: 'Draft'
-  },
-];
-
-const initialBranches: Branch[] = [
-  {
-    code: 'PPU-SA',
-    name: 'PPU IKS Simpang Ampat',
-    location: 'Penang',
-    address: 'IKS Simpang Ampat, Penang',
-    contact: '+604-123-4567',
-    email: 'simpangampat@dgf.com.my',
-    contactPerson: 'Ahmad Razali',
-    otRate: 7.50,
-    restDayRate: 15.00,
-    publicHolidayRate: 22.50,
-    status: 'Active',
-  },
-  {
-    code: 'PPU-BK',
-    name: 'PPU HalalHub Batu Kawan',
-    location: 'Penang',
-    address: 'HalalHub, Batu Kawan, Penang',
-    contact: '+604-987-6543',
-    email: 'batukawan@dgf.com.my',
-    contactPerson: 'Siti Nurhaliza',
-    otRate: 7.50,
-    restDayRate: 15.00,
-    publicHolidayRate: 22.50,
-    status: 'Active',
-  },
-  {
-    code: 'PPU-JB',
-    name: 'PPU Johor Baharu',
-    location: 'Johor',
-    address: 'Johor Baharu, Johor',
-    contact: '+607-123-4567',
-    email: 'johorbaharu@dgf.com.my',
-    contactPerson: 'Mohd Azmi',
-    otRate: 7.50,
-    restDayRate: 15.00,
-    publicHolidayRate: 22.50,
-    status: 'Active',
-  },
-];
 
 const initialSettings: PayrollSettings = {
   basicSalary: 1700,
@@ -751,7 +306,7 @@ const initialSettings: PayrollSettings = {
   restDayRate: 15,
   publicHolidayRate: 22.5,
   salaryDate: 7,
-  advanceCalculationStartDate: 11,
+  advanceCalculationStartDate: 1,
   advanceCalculationEndDate: 10,
   advancePaymentDate: 20,
   defaultUniformDeduction: 100,
@@ -791,275 +346,71 @@ const initialSettings: PayrollSettings = {
 };
 
 export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [employees, setEmployees] = useState<Employee[]>(initialEmployees);
-  const [branches, setBranches] = useState<Branch[]>(initialBranches);
+  const pendingAttendanceWrites = useRef<Promise<boolean>[]>([]);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [attendance, setAttendance] = useState<Attendance[]>(initialAttendance);
+  const [attendance, setAttendance] = useState<Attendance[]>([]);
   const [dailyAttendance, setDailyAttendance] = useState<DailyAttendance[]>([]);
-  const [attendanceCycles, setAttendanceCycles] = useState<AttendanceCycle[]>(initialAttendanceCycles);
-  const [advances, setAdvances] = useState<AdvancePayment[]>(initialAdvances);
-  const [payrolls, setPayrolls] = useState<PayrollRecord[]>(initialPayrolls);
+  const [attendanceCycles, setAttendanceCycles] = useState<AttendanceCycle[]>([]);
+  const [advances, setAdvances] = useState<AdvancePayment[]>([]);
+  const [payrolls, setPayrolls] = useState<PayrollRecord[]>([]);
   const [settings, setSettings] = useState<PayrollSettings>(initialSettings);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const retryLoad = () => {
+    setIsLoading(true);
+    setLoadError(null);
+    setLoadAttempt(attempt => attempt + 1);
+  };
 
-  // Load data from database on mount and seed if empty
   useEffect(() => {
+    let cancelled = false;
     const loadData = async () => {
+      setIsLoading(true);
+      setLoadError(null);
       try {
-        setIsLoading(true);
-
-        // Try to load from localStorage first (backup)
-        const localBranches = localStorage.getItem('payroll_branches');
-        const localProjects = localStorage.getItem('payroll_projects');
-        const localPayrolls = localStorage.getItem('payroll_records');
-
-        if (localProjects) {
-          setProjects(JSON.parse(localProjects));
-        }
-        // Load all data from database
-        const [
-          dbEmployees,
-          dbBranches,
-          dbProjects,
-          dbAttendance,
-          dbDailyAttendance,
-          dbAttendanceCycles,
-          dbAdvances,
-          dbPayrolls,
-          dbSettings,
-        ] = await Promise.all([
-          db.fetchEmployees(),
-          db.fetchBranches(),
-          db.fetchProjects(),
-          db.fetchAttendance(),
-          db.fetchDailyAttendance(),
-          db.fetchAttendanceCycles(),
-          db.fetchAdvancePayments(),
-          db.fetchPayrollRecords(),
-          db.fetchPayrollSettings(),
+        const [loadedEmployees, loadedBranches, loadedProjects, loadedAttendance,
+          loadedDaily, loadedCycles, loadedAdvances, loadedPayrolls, loadedSettings] = await Promise.all([
+          db.fetchEmployees(), db.fetchBranches(), db.fetchProjects(), db.fetchAttendance(),
+          db.fetchDailyAttendance(), db.fetchAttendanceCycles(), db.fetchAdvancePayments(),
+          db.fetchPayrollRecords(), db.fetchPayrollSettings(),
         ]);
-
-        console.log('%c📊 Database Data Status', 'color: #3b82f6; font-weight: bold; font-size: 12px;');
-        console.log('Employees:', dbEmployees.length);
-        console.log('Branches:', dbBranches.length);
-        console.log('Attendance:', dbAttendance.length);
-        console.log('Attendance Cycles:', dbAttendanceCycles.length);
-        console.log('Advances:', dbAdvances.length);
-        console.log('Payrolls:', dbPayrolls.length);
-        console.log('Settings:', !!dbSettings);
-
-        // Check for corrupted payroll/advance data and force re-seed if needed
-        const hasCorruptedPayrolls = dbPayrolls.some(p =>
-          p.employeeId && p.employeeId.length < 10 && /^[1-6]$/.test(p.employeeId)
-        );
-        const hasCorruptedAdvances = dbAdvances.some(a =>
-          a.employeeId && a.employeeId.length < 10 && /^[1-6]$/.test(a.employeeId)
-        );
-
-        if (hasCorruptedPayrolls || hasCorruptedAdvances) {
-          console.log('%c🔧 FORCING RE-SEED: Detected corrupted employee IDs in payroll/advance data', 'color: #f59e0b; font-weight: bold; font-size: 14px;');
-
-          // Force re-seed payroll data with correct UUIDs
-          if (hasCorruptedPayrolls) {
-            console.log('%c📝 Re-seeding payrolls...', 'color: #3b82f6;');
-            await db.batchSavePayrolls(initialPayrolls);
-          }
-
-          // Force re-seed advance data with correct UUIDs
-          if (hasCorruptedAdvances) {
-            console.log('%c📝 Re-seeding advances...', 'color: #3b82f6;');
-            await db.batchSaveAdvances(initialAdvances);
-          }
-
-          console.log('%c✅ Corrupted data fixed!', 'color: #10b981; font-weight: bold;');
-        }
-
-        // If database is empty, seed with initial data
-        if (dbEmployees.length === 0 && dbBranches.length === 0) {
-          console.log('%c🌱 Seeding database with initial data...', 'color: #10b981; font-weight: bold; font-size: 12px;');
-
-          // Seed branches first
-          await Promise.all(initialBranches.map(branch => db.saveBranch(branch)));
-
-          // Seed employees
-          await Promise.all(initialEmployees.map(emp => db.createEmployee(emp)));
-
-          // Seed attendance
-          await db.batchSaveAttendance(initialAttendance);
-
-          // Seed attendance cycles
-          await Promise.all(initialAttendanceCycles.map(cycle => db.createAttendanceCycle(cycle)));
-
-          // Seed advances
-          await db.batchSaveAdvances(initialAdvances);
-
-          // Seed payrolls
-          await db.batchSavePayrolls(initialPayrolls);
-
-          console.log('%c✅ Database seeded successfully!', 'color: #10b981; font-weight: bold; font-size: 12px;');
-
-          const localEmployees = localStorage.getItem('payroll_employees');
-          const seededEmployees = localEmployees ? JSON.parse(localEmployees) : initialEmployees;
-          const seededBranches = localBranches ? JSON.parse(localBranches) : initialBranches;
-          const seededProjects = localProjects ? JSON.parse(localProjects) : projects;
-          const seededPayrolls = localPayrolls ? JSON.parse(localPayrolls) : initialPayrolls;
-
-          // Use local backup first because RLS-blocked Supabase projects stay empty between reloads.
-          setEmployees(seededEmployees);
-          setBranches(seededBranches);
-          setProjects(seededProjects);
-          setAttendance(initialAttendance);
-          setAttendanceCycles(initialAttendanceCycles);
-          setAdvances(initialAdvances);
-          setPayrolls(seededPayrolls);
-          setSettings(initialSettings);
-
-          // Save to localStorage as backup
-          localStorage.setItem('payroll_employees', JSON.stringify(seededEmployees));
-          localStorage.setItem('payroll_branches', JSON.stringify(seededBranches));
-          localStorage.setItem('payroll_projects', JSON.stringify(seededProjects));
-          localStorage.setItem('payroll_records', JSON.stringify(seededPayrolls));
-        } else {
-          // Update state with database data, fallback to localStorage then initial data
-          if (dbEmployees.length > 0) {
-            const employeesWithSchedules = dbEmployees.map(employee => {
-              const workShift = employee.workShift || '07:00-15:00';
-              const otShift = employee.otShift || (workShift === '19:00-03:00' ? '03:00-07:00' : '15:00-19:00');
-              if (employee.workShift === workShift && employee.otShift === otShift) return employee;
-              db.updateEmployee(employee.id, { workShift, otShift }).catch(err => {
-                console.error('Failed to apply default employee schedule:', err);
-              });
-              return { ...employee, workShift, otShift };
-            });
-            setEmployees(employeesWithSchedules);
-            // Backup to localStorage
-            localStorage.setItem('payroll_employees', JSON.stringify(employeesWithSchedules));
-          } else {
-            // Try to load from localStorage backup
-            const localEmployees = localStorage.getItem('payroll_employees');
-            if (localEmployees) {
-              const parsed = JSON.parse(localEmployees);
-              setEmployees(parsed);
-              console.log('%c💾 Loaded employees from localStorage backup:', 'color: #f59e0b;', parsed.length);
-            }
-          }
-
-          if (dbProjects.length > 0) {
-            setProjects(dbProjects);
-            localStorage.setItem('payroll_projects', JSON.stringify(dbProjects));
-          } else if (localProjects) {
-            // If DB is empty but we have local backup, restore it to DB
-            const parsed = JSON.parse(localProjects);
-            setProjects(parsed);
-            Promise.all(parsed.map(p => db.createProject(p))).catch(console.error);
-          }
-
-          if (dbBranches.length > 0) {
-            setBranches(dbBranches);
-            localStorage.setItem('payroll_branches', JSON.stringify(dbBranches));
-          } else if (localBranches) {
-            const parsed = JSON.parse(localBranches);
-            setBranches(parsed);
-            console.log('%c💾 Loaded branches from localStorage backup:', 'color: #f59e0b;', parsed.length);
-          } else {
-            setBranches(initialBranches);
-          }
-
-          if (dbAttendance.length > 0) {
-            setAttendance(dbAttendance);
-          } else if (dbEmployees.length > 0) {
-            // If we have employees but no attendance, clear sample data
-            setAttendance([]);
-            console.log('%c⚠️ No attendance records in database - starting fresh', 'color: #f59e0b;');
-          }
-
-          if (dbDailyAttendance.length > 0) {
-            setDailyAttendance(dbDailyAttendance);
-            localStorage.setItem('payroll_daily_attendance', JSON.stringify(dbDailyAttendance));
-          } else if (dbEmployees.length > 0) {
-            // Supabase is authoritative. Do not restore deleted browser-local records.
-            setDailyAttendance([]);
-            localStorage.removeItem('payroll_daily_attendance');
-          }
-
-          if (dbAttendanceCycles.length > 0) {
-            setAttendanceCycles(dbAttendanceCycles);
-          } else if (dbEmployees.length > 0) {
-            // If we have employees but no attendance cycles, clear sample data
-            setAttendanceCycles([]);
-            console.log('%c⚠️ No attendance cycles in database - starting fresh', 'color: #f59e0b;');
-          }
-
-          // Use fixed data if corruption was detected and fixed earlier
-          if (hasCorruptedAdvances) {
-            setAdvances(initialAdvances);
-            console.log('%c✅ Using fixed advances:', 'color: #10b981;', initialAdvances.length);
-          } else if (dbAdvances.length > 0) {
-            setAdvances(dbAdvances);
-          } else if (dbEmployees.length > 0) {
-            // If we have employees but no advances, clear sample data
-            setAdvances([]);
-            console.log('%c⚠️ No advance records in database - starting fresh', 'color: #f59e0b;');
-          }
-
-          if (hasCorruptedPayrolls) {
-            setPayrolls(initialPayrolls);
-            console.log('%c✅ Using fixed payrolls:', 'color: #10b981; font-weight: bold;', initialPayrolls.length);
-          } else if (dbPayrolls.length > 0) {
-            setPayrolls(dbPayrolls);
-            console.log('%c✅ Using database payrolls:', 'color: #10b981;', dbPayrolls.length);
-          } else if (dbEmployees.length > 0) {
-            if (localPayrolls) {
-              const parsed = JSON.parse(localPayrolls);
-              setPayrolls(parsed);
-              console.log('%c💾 Loaded payrolls from localStorage backup:', 'color: #f59e0b;', parsed.length);
-            } else {
-              // If we have employees but no payrolls, clear sample data
-              setPayrolls([]);
-              console.log('%c⚠️ No payroll records in database - starting fresh', 'color: #f59e0b;');
-            }
-          }
-
-          if (dbSettings) setSettings(dbSettings);
-
-          console.log('%c✅ Data loaded from database', 'color: #10b981; font-weight: bold; font-size: 12px;');
-        }
+        if (cancelled) return;
+        // Empty results are authoritative; never restore sample or cached records.
+        setEmployees(loadedEmployees.map(employee => {
+          const workShift = employee.workShift || '07:00-15:00';
+          return {
+            ...employee,
+            workShift,
+            otShift: employee.otShift || (workShift === '19:00-03:00' ? '03:00-07:00' : '15:00-19:00'),
+          };
+        }));
+        setBranches(loadedBranches);
+        setProjects(loadedProjects);
+        setAttendance(loadedAttendance);
+        setDailyAttendance(loadedDaily);
+        setAttendanceCycles(loadedCycles);
+        setAdvances(loadedAdvances);
+        setPayrolls(loadedPayrolls);
+        setSettings(loadedSettings || initialSettings);
       } catch (error) {
-        console.error('%c❌ Error loading data from database:', 'color: #ef4444; font-weight: bold; font-size: 12px;', error);
-
-        // Try localStorage as fallback
-        try {
-          const localEmployees = localStorage.getItem('payroll_employees');
-          const localBranches = localStorage.getItem('payroll_branches');
-
-          if (localEmployees) {
-            setEmployees(JSON.parse(localEmployees));
-            console.log('%c💾 Loaded employees from localStorage backup', 'color: #f59e0b;');
-          } else {
-            setEmployees(initialEmployees);
-          }
-
-          if (localBranches) {
-            setBranches(JSON.parse(localBranches));
-            console.log('%c💾 Loaded branches from localStorage backup', 'color: #f59e0b;');
-          } else {
-            setBranches(initialBranches);
-          }
-        } catch {
-          setEmployees(initialEmployees);
-          setBranches(initialBranches);
+        if (!cancelled) {
+          console.error('Failed to load payroll data:', error);
+          setLoadError(error instanceof Error ? error.message : 'Unable to load data from the database.');
         }
       } finally {
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       }
     };
-
-    loadData();
-  }, []);
+    void loadData();
+    return () => { cancelled = true; };
+  }, [loadAttempt]);
 
   // Sync employees to localStorage whenever they change
   useEffect(() => {
-    if (employees.length > 0 && !isLoading) {
+    if (!isLoading) {
       localStorage.setItem('payroll_employees', JSON.stringify(employees));
       console.log('%c💾 Employees synced to localStorage:', 'color: #3b82f6;', employees.length);
     }
@@ -1090,10 +441,10 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const addEmployee = (employee: Employee) => {
     // Auto-set createdDate to today if not provided
-    const employeeWithDate = {
+    const employeeWithDate = withEmployeeStatusDate({
       ...employee,
       createdDate: employee.createdDate || new Date().toISOString().split('T')[0],
-    };
+    });
 
     // Add to state immediately (optimistic update)
     setEmployees(prevEmployees => {
@@ -1120,7 +471,39 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
   };
 
+  const addEmployees = async (newEmployees: Employee[]) => {
+    const employeesWithDate = newEmployees.map(employee => withEmployeeStatusDate({
+      ...employee,
+      createdDate: employee.createdDate || new Date().toISOString().split('T')[0],
+    }));
+    setEmployees(prevEmployees => [...employeesWithDate.reverse(), ...prevEmployees]);
+    try {
+      const savedEmployees = await db.batchCreateEmployees(employeesWithDate);
+      if (savedEmployees.length !== employeesWithDate.length) {
+        throw new Error('Employee batch could not be saved to the database.');
+      }
+      setEmployees(prevEmployees => prevEmployees.map(employee =>
+        savedEmployees.find(saved => saved.id === employee.id) || employee
+      ));
+    } catch (error) {
+      setEmployees(prevEmployees => prevEmployees.filter(employee => !employeesWithDate.some(created => created.id === employee.id)));
+      throw error;
+    }
+    return true;
+  };
+
+  const replaceImportedEmployee = async (employee: Employee) => {
+    employee = withEmployeeStatusDate(employee, employees.find(existing => existing.id === employee.id));
+    if (!await db.updateEmployee(employee.id, employee)) {
+      throw new Error(`Unable to replace employee ${employee.fullName} in the database.`);
+    }
+    setEmployees(prev => prev.map(existing => existing.id === employee.id ? employee : existing));
+  };
+
   const updateEmployee = (id: string, updates: Partial<Employee>) => {
+    if (updates.status !== undefined) {
+      updates = { ...updates, ...withEmployeeStatusDate({ status: updates.status, inactiveDate: updates.inactiveDate }, employees.find(employee => employee.id === id)) };
+    }
     setEmployees(prevEmployees => prevEmployees.map(emp => emp.id === id ? { ...emp, ...updates } : emp));
     console.log('💾 Updating employee in database:', id);
     db.updateEmployee(id, updates)
@@ -1142,11 +525,12 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const archiveEmployee = (id: string) => {
     const archivedDate = new Date().toISOString().split('T')[0];
+    const statusUpdate = withEmployeeStatusDate({ status: 'Inactive' as const }, employees.find(employee => employee.id === id));
     setEmployees(prevEmployees => prevEmployees.map(emp =>
-      emp.id === id ? { ...emp, archivedDate, status: 'Inactive' as const } : emp
+      emp.id === id ? { ...emp, archivedDate, ...statusUpdate } : emp
     ));
     console.log('📦 Archiving employee:', id);
-    db.updateEmployee(id, { archivedDate, status: 'Inactive' })
+    db.updateEmployee(id, { archivedDate, ...statusUpdate })
       .then(() => console.log('✅ Employee archived:', id))
       .catch(err => {
         console.error('❌ Failed to archive employee in database:', err);
@@ -1155,29 +539,33 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const addBranch = async (branch: Branch): Promise<boolean> => {
     try {
+      const branchWithCreatedAt = {
+        ...branch,
+        createdAt: branch.createdAt || new Date().toISOString(),
+      };
       console.log('%c💾 Saving new branch...', 'color: #3b82f6; font-weight: bold;', {
-        code: branch.code,
-        name: branch.name,
+        code: branchWithCreatedAt.code,
+        name: branchWithCreatedAt.name,
         currentBranchCount: branches.length
       });
 
       // ALWAYS update local state first (for immediate UI update)
       setBranches(prevBranches => {
-        const updated = [...prevBranches, branch];
+        const updated = [branchWithCreatedAt, ...prevBranches.filter(existing => existing.code !== branchWithCreatedAt.code)];
         console.log('%c📝 Local state updated:', 'color: #10b981;', updated.length, 'branches');
         return updated;
       });
 
       // Then try to save to database
-      const dbSuccess = await db.saveBranch(branch);
+      const dbSuccess = await db.saveBranch(branchWithCreatedAt);
 
       if (dbSuccess) {
-        console.log('%c✅ Branch saved to database successfully!', 'color: #10b981; font-weight: bold;', branch.name);
+        console.log('%c✅ Branch saved to database successfully!', 'color: #10b981; font-weight: bold;', branchWithCreatedAt.name);
 
         // Reload from database to sync
         const allBranches = await db.fetchBranches();
         if (allBranches.length > 0) {
-          setBranches(allBranches);
+          setBranches([branchWithCreatedAt, ...allBranches.filter(existing => existing.code !== branchWithCreatedAt.code)]);
           console.log('%c🔄 Synced from database:', 'color: #3b82f6;', allBranches.length, 'branches');
         }
       } else {
@@ -1219,6 +607,31 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
               });
               return updatedEmployees;
             });
+          }
+
+          if (updates.status === 'Inactive' && br.status !== 'Inactive') {
+            setEmployees(prevEmployees => prevEmployees.map(emp => {
+              if (emp.branchCode !== code || emp.status === 'Inactive') return emp;
+              const updatedEmployee = withEmployeeStatusDate({ ...emp, status: 'Inactive' as const }, emp);
+              db.updateEmployee(emp.id, { status: updatedEmployee.status, inactiveDate: updatedEmployee.inactiveDate }).catch(err => {
+                console.error('Failed to deactivate branch employee in database:', err);
+              });
+              return updatedEmployee;
+            }));
+          }
+
+          // Branch deactivation temporarily disables its assigned staff. When the
+          // branch is activated again, restore non-archived staff to Active so
+          // they become available for attendance, assignments, and payroll again.
+          if (updates.status === 'Active' && br.status === 'Inactive') {
+            setEmployees(prevEmployees => prevEmployees.map(emp => {
+              if (emp.branchCode !== code || emp.archivedDate || emp.status === 'Active') return emp;
+              const updatedEmployee = withEmployeeStatusDate({ ...emp, status: 'Active' as const }, emp);
+              db.updateEmployee(emp.id, { status: updatedEmployee.status, inactiveDate: updatedEmployee.inactiveDate }).catch(err => {
+                console.error('Failed to reactivate branch employee in database:', err);
+              });
+              return updatedEmployee;
+            }));
           }
 
           return updatedBranch;
@@ -1305,7 +718,9 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
       maternityDays: 0,
     };
 
-    employeeDaily.forEach(record => {
+    const employee = employees.find(item => item.id === employeeId);
+    employeeDaily.forEach(savedRecord => {
+      const record = { ...savedRecord, dayType: employeeDayType(employee, savedRecord.dayType) };
       const duration = record.duration || 1;
 
       if (record.leaveType !== 'None' && record.leaveType !== 'Rest') {
@@ -1335,6 +750,17 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const getMonthlyAttendance = (employeeId: string, month: string): Attendance => {
     return getCalculatedAttendance(employeeId, month);
+  };
+
+  const getAdvanceAttendance = (employeeId: string, month: string): Attendance => {
+    const startDay = Math.min(31, Math.max(1, Number(settings.advanceCalculationStartDate) || 1));
+    const endDay = Math.min(31, Math.max(startDay, Number(settings.advanceCalculationEndDate) || 10));
+    const periodDailyAttendance = dailyAttendance.filter(record => {
+      if (record.employeeId !== employeeId || !record.date.startsWith(month)) return false;
+      const day = Number(record.date.slice(8, 10));
+      return day >= startDay && day <= endDay;
+    });
+    return buildMonthlyAttendance(employeeId, month, periodDailyAttendance, attendance);
   };
 
   const upsertAttendanceRecords = (records: Attendance[]) => {
@@ -1378,6 +804,10 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const saveDailyAttendance = (records: DailyAttendance[]) => {
     const mergedDailyAttendance = [...dailyAttendance];
+    records = records.map(record => ({
+      ...record,
+      dayType: employeeDayType(employees.find(employee => employee.id === record.employeeId), record.dayType),
+    }));
     records.forEach(record => {
       const index = mergedDailyAttendance.findIndex(r => r.id === record.id);
       if (index >= 0) {
@@ -1391,9 +821,11 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
     localStorage.setItem('payroll_daily_attendance', JSON.stringify(mergedDailyAttendance));
 
     // Persist the date-level records in Supabase so another device can load them.
-    db.saveDailyAttendance(records).catch(err => {
+    const attendanceWrite = db.saveDailyAttendance(records).catch(err => {
       console.error('Failed to save daily attendance to database:', err);
+      return false;
     });
+    pendingAttendanceWrites.current.push(attendanceWrite);
 
     const affectedKeys = new Set(records.map(record => `${record.employeeId}|${record.date.slice(0, 7)}`));
     const syncedMonthlyAttendance = Array.from(affectedKeys).map(key => {
@@ -1401,6 +833,22 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return buildMonthlyAttendance(employeeId, month, mergedDailyAttendance, attendance);
     });
     upsertAttendanceRecords(syncedMonthlyAttendance);
+
+    // Attendance edits invalidate generated advances. Keep the prior amount visible,
+    // but require an explicit regeneration so the approval/audit trail is clear.
+    const advancesToSync = Array.from(affectedKeys).map(key => {
+      const [employeeId, month] = key.split('|');
+      const existingAdvance = advances.find(item => item.employeeId === employeeId && item.month === month);
+      if (!existingAdvance || existingAdvance.status === 'Not Generated' || LOCKED_ADVANCE_STATUSES.includes(existingAdvance.status)) return null;
+      return { ...existingAdvance, status: 'Regeneration Needed' as const };
+    }).filter(Boolean) as AdvancePayment[];
+
+    if (advancesToSync.length > 0) {
+      setAdvances(prev => prev.map(advance => advancesToSync.find(updated => updated.employeeId === advance.employeeId && updated.month === advance.month) || advance));
+      db.batchSaveAdvances(advancesToSync).catch(err => {
+        console.error('Failed to sync advance eligibility after attendance change:', err);
+      });
+    }
 
     // Auto-create attendance cycle if it doesn't exist for the affected months
     const affectedMonths = Array.from(new Set(records.map(r => r.date.slice(0, 7))));
@@ -1480,9 +928,11 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     setDailyAttendance(remainingDailyAttendance);
     localStorage.setItem('payroll_daily_attendance', JSON.stringify(remainingDailyAttendance));
-    db.deleteDailyAttendance(ids).catch(err => {
+    const attendanceWrite = db.deleteDailyAttendance(ids).catch(err => {
       console.error('Failed to delete daily attendance from database:', err);
+      return false;
     });
+    pendingAttendanceWrites.current.push(attendanceWrite);
 
     const affectedKeys = new Set(recordsToDelete.map(record => `${record.employeeId}|${record.date.slice(0, 7)}`));
     const syncedMonthlyAttendance = Array.from(affectedKeys).map(key => {
@@ -1490,6 +940,52 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return buildMonthlyAttendance(employeeId, month, remainingDailyAttendance, attendance);
     });
     upsertAttendanceRecords(syncedMonthlyAttendance);
+
+    // Deleting attendance also changes the advance eligibility. Keep the
+    // previously generated amount for audit visibility, but require an explicit
+    // regeneration before it can be approved again.
+    const advancesToInvalidate = Array.from(affectedKeys)
+      .map(key => {
+        const [employeeId, month] = key.split('|');
+        const existingAdvance = advances.find(item => item.employeeId === employeeId && item.month === month);
+        if (!existingAdvance || existingAdvance.status === 'Not Generated' || LOCKED_ADVANCE_STATUSES.includes(existingAdvance.status)) return null;
+        return { ...existingAdvance, status: 'Regeneration Needed' as const };
+      })
+      .filter(Boolean) as AdvancePayment[];
+
+    if (advancesToInvalidate.length > 0) {
+      setAdvances(prev => prev.map(advance =>
+        advancesToInvalidate.find(updated => updated.employeeId === advance.employeeId && updated.month === advance.month) || advance
+      ));
+      db.batchSaveAdvances(advancesToInvalidate).catch(err => {
+        console.error('Failed to mark advance for regeneration after attendance deletion:', err);
+      });
+    }
+  };
+
+  const emptyAttendanceMonth = async (month: string) => {
+    const previousDailyAttendance = dailyAttendance;
+    const previousAttendance = attendance;
+    const remainingDailyAttendance = dailyAttendance.filter(record => !record.date.startsWith(month));
+    const remainingAttendance = attendance.filter(record => record.month !== month);
+
+    setDailyAttendance(remainingDailyAttendance);
+    setAttendance(remainingAttendance);
+    localStorage.setItem('payroll_daily_attendance', JSON.stringify(remainingDailyAttendance));
+
+    const [dailyDeleted, monthlyDeleted] = await Promise.all([
+      db.deleteDailyAttendanceByMonth(month),
+      db.deleteAttendanceByMonth(month),
+    ]);
+
+    if (!dailyDeleted || !monthlyDeleted) {
+      setDailyAttendance(previousDailyAttendance);
+      setAttendance(previousAttendance);
+      localStorage.setItem('payroll_daily_attendance', JSON.stringify(previousDailyAttendance));
+      throw new Error('Unable to empty attendance for this month in the database.');
+    }
+
+    return true;
   };
 
   const createAttendanceCycle = (cycleData: Omit<AttendanceCycle, 'id' | 'createdDate'>) => {
@@ -1499,17 +995,11 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
       createdDate: new Date().toISOString().split('T')[0],
     };
 
-    // Get active employees for this cycle
-    // Only include employees who were created before or during this month
+    // Get all active employees for this cycle. Attendance periods are selected
+    // explicitly by the admin, so creation date must not hide valid records.
     const targetEmployees = (cycleData.generatedFor === 'All Active Employees'
       ? employees.filter(e => e.status === 'Active' && !e.archivedDate)
-      : employees.filter(e => e.status === 'Active' && !e.archivedDate && e.branchCode === cycleData.branch))
-      .filter(e => {
-        // If employee has no createdDate, include them (legacy employees)
-        if (!e.createdDate) return true;
-        // Only include if employee was created on or before this month
-        return e.createdDate <= cycleData.month + '-01';
-      });
+      : employees.filter(e => e.status === 'Active' && !e.archivedDate && e.branchCode === cycleData.branch));
 
     let newAttendance: Attendance[] = [];
 
@@ -1597,7 +1087,7 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const generateAdvances = (month: string, forceRecalculate: boolean = false, employeeIds?: string[]) => {
     // Calculate records before updating React state so the exact same payload is persisted to Supabase.
-    let monthAttendance: Attendance[] = employees.map(emp => buildMonthlyAttendance(emp.id, month));
+    let monthAttendance: Attendance[] = employees.map(emp => getAdvanceAttendance(emp.id, month));
     if (employeeIds && employeeIds.length > 0) {
       monthAttendance = monthAttendance.filter(a => employeeIds.includes(a.employeeId));
     }
@@ -1608,9 +1098,10 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const advancesToSave = monthAttendance.map(att => {
       const existingAdvance = currentAdvances.find(a => a.employeeId === att.employeeId && a.month === month);
       const employee = employees.find(e => e.id === att.employeeId);
-      if (!employee || employee.archivedDate || (employee.createdDate && employee.createdDate > month + '-01')) return null;
+      if (!employee || employee.archivedDate) return null;
       if (!forceRecalculate && existingAdvance) return null;
       if (forceRecalculate && !existingAdvance) return null;
+      if (existingAdvance && LOCKED_ADVANCE_STATUSES.includes(existingAdvance.status)) return null;
 
       const eligibility: 'Full' | 'Half' | 'None' = att.attendanceDays >= settings.minFullAdvanceDays
         ? 'Full'
@@ -1648,8 +1139,11 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const createSingleAdvance = (employeeId: string, month: string) => {
+    const existingAdvance = advances.find(adv => adv.employeeId === employeeId && adv.month === month);
+    if (existingAdvance) return;
+
     // Get employee attendance for eligibility calculation
-    const att = buildMonthlyAttendance(employeeId, month);
+    const att = getAdvanceAttendance(employeeId, month);
     const attendanceDays = att.attendanceDays || 0;
 
     // Calculate eligibility
@@ -1685,6 +1179,43 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
   };
 
+  const regenerateAdvance = async (employeeId: string, month: string) => {
+    const currentAdvance = advances.find(adv => adv.employeeId === employeeId && adv.month === month);
+    if (!currentAdvance) return;
+    if (LOCKED_ADVANCE_STATUSES.includes(currentAdvance.status)) {
+      throw new Error('This advance was sent to Finance or completed and cannot be regenerated.');
+    }
+    const writes = pendingAttendanceWrites.current.splice(0);
+    const results = await Promise.all(writes);
+    if (results.some(saved => !saved)) {
+      throw new Error('An attendance change was not saved. Save attendance successfully before regenerating.');
+    }
+    const savedDaily = await db.fetchDailyAttendance(employeeId, month);
+    const startDay = Math.min(31, Math.max(1, Number(settings.advanceCalculationStartDate) || 1));
+    const endDay = Math.min(31, Math.max(startDay, Number(settings.advanceCalculationEndDate) || 10));
+    const att = buildMonthlyAttendance(employeeId, month, savedDaily.filter(record => {
+      const day = Number(record.date.slice(8, 10));
+      return day >= startDay && day <= endDay;
+    }), []);
+    const eligibility: 'Full' | 'Half' | 'None' = att.attendanceDays >= settings.minFullAdvanceDays
+      ? 'Full'
+      : att.attendanceDays >= settings.minHalfAdvanceDays ? 'Half' : 'None';
+    const updatedAdvance: AdvancePayment = {
+      ...currentAdvance,
+      eligibility,
+      amount: eligibility === 'Full' ? settings.fullAdvance : eligibility === 'Half' ? settings.halfAdvance : 0,
+      status: 'Generated',
+      paymentDate: undefined,
+    };
+    const saved = await db.saveAdvancePayment(updatedAdvance);
+    if (!saved) throw new Error('Unable to save the regenerated advance. Please try again.');
+    setDailyAttendance(prev => [
+      ...prev.filter(record => record.employeeId !== employeeId || !record.date.startsWith(month)),
+      ...savedDaily,
+    ]);
+    setAdvances(prev => prev.map(adv => adv.employeeId === employeeId && adv.month === month ? updatedAdvance : adv));
+  };
+
   const approveAdvance = (employeeId: string, month: string) => {
     const currentAdvance = advances.find(adv => adv.employeeId === employeeId && adv.month === month);
     if (!currentAdvance) return;
@@ -1700,6 +1231,15 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
         console.error('Failed to save advance to database:', err);
       });
     }
+  };
+
+  const sendAdvancesToFinance = (employeeIds: string[], month: string) => {
+    const updatedAdvances = advances
+      .filter(adv => adv.month === month && employeeIds.includes(adv.employeeId) && adv.status === 'Approved')
+      .map(adv => ({ ...adv, status: 'Sent to Finance' as const }));
+    if (updatedAdvances.length === 0) return;
+    setAdvances(prev => prev.map(adv => updatedAdvances.find(updated => updated.employeeId === adv.employeeId && updated.month === adv.month) || adv));
+    db.batchSaveAdvances(updatedAdvances).catch(err => console.error('Failed to send advances to finance:', err));
   };
 
   const payAdvance = (employeeId: string, month: string) => {
@@ -1733,15 +1273,61 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteAdvanceRecords = (employeeIds: string[], month: string) => {
+    const deletableIds = employeeIds.filter(employeeId => {
+      const advance = advances.find(item => item.employeeId === employeeId && item.month === month);
+      return !advance || !LOCKED_ADVANCE_STATUSES.includes(advance.status);
+    });
+    if (deletableIds.length === 0) return;
     setAdvances(prevAdvances => {
       const filtered = prevAdvances.filter(adv =>
-        !(adv.month === month && employeeIds.includes(adv.employeeId))
+        !(adv.month === month && deletableIds.includes(adv.employeeId))
       );
       return filtered;
     });
-    db.deleteAdvancePayments(employeeIds, month).catch(err => {
+    db.deleteAdvancePayments(deletableIds, month).catch(err => {
       console.error('Failed to delete advance records from database:', err);
     });
+  };
+
+  const revertAdvanceMonth = async (month: string) => {
+    if (advances.some(advance => advance.month === month && LOCKED_ADVANCE_STATUSES.includes(advance.status))) {
+      throw new Error('Advances sent to Finance or completed cannot be reverted.');
+    }
+    const previousAdvances = advances;
+    setAdvances(prev => prev.filter(advance => advance.month !== month));
+    const deleted = await db.deleteAllAdvancePayments(month);
+    if (!deleted) {
+      setAdvances(previousAdvances);
+      throw new Error('Unable to revert advance payments in the database.');
+    }
+    return true;
+  };
+
+  const revertAdvances = async (employeeIds: string[], month: string) => {
+    const selectedIds = new Set(employeeIds);
+    if (selectedIds.size === 0) return;
+    const lockedSelections = advances.filter(advance =>
+      selectedIds.has(advance.employeeId) && advance.month === month && LOCKED_ADVANCE_STATUSES.includes(advance.status)
+    );
+    if (lockedSelections.length > 0) {
+      throw new Error('Advances sent to Finance or completed cannot be reverted.');
+    }
+    const writes = await Promise.all(pendingAttendanceWrites.current.splice(0));
+    if (writes.some(saved => !saved)) {
+      throw new Error('An attendance change was not saved. Save attendance successfully before reverting.');
+    }
+    // Refresh first so a failed attendance read never deletes an advance.
+    const refreshedAttendance = (await Promise.all(
+      [...selectedIds].map(employeeId => db.fetchDailyAttendance(employeeId, month))
+    )).flat();
+    const deleted = await db.deleteAdvancePayments([...selectedIds], month);
+    if (!deleted) throw new Error('Unable to revert selected advances in the database.');
+    setDailyAttendance(prev => [
+      ...prev.filter(record => !selectedIds.has(record.employeeId) || !record.date.startsWith(month)),
+      ...refreshedAttendance,
+    ]);
+    // With no saved advance, the page displays Not Generated and calculates live.
+    setAdvances(prev => prev.filter(advance => advance.month !== month || !selectedIds.has(advance.employeeId)));
   };
 
   const getAgeFromIC = (icNumber: string, currentYear: number) => {
@@ -1766,18 +1352,21 @@ const currentYY = currentYear % 100;
 
     const empDaily = dailyAttendance.filter(d => d.employeeId === emp.id && d.date.startsWith(month));
     const project = emp.projectId ? projects.find(p => p.id === emp.projectId) : null;
-    const standardOtHoursPerDay = project?.payStructure === '8+3' ? 3 : 4;
+    const standardOtHoursPerDay = (emp.nationality || '').trim().toLowerCase() === 'malaysian' ? 3 : 4;
     
-    const isUsingDailyEngineForMonth = dailyAttendance.some(d => d.date.startsWith(month)) || attendanceCycles.some(c => c.month === month);
-
-    if (empDaily.length > 0 || isUsingDailyEngineForMonth) {
+    // Calculate from daily records when this employee has them. Do not let a
+    // different employee's daily record force this employee to zero: older
+    // monthly attendance rows are still valid fallbacks for advance eligibility
+    // and must remain aligned with the summary shown to the admin.
+    if (empDaily.length > 0) {
       let attendanceDays = 0, normalDays = 0, restDays = 0, publicHolidays = 0;
       let otHours = 0, restDayHours = 0, publicHolidayHours = 0;
       let unpaidDays = 0, mcDays = 0, annualLeaveDays = 0, hospitalisationDays = 0, maternityDays = 0;
 
       if (empDaily.length > 0) {
 
-      empDaily.forEach(record => {
+      empDaily.forEach(savedRecord => {
+        const record = { ...savedRecord, dayType: employeeDayType(emp, savedRecord.dayType) };
         const duration = record.duration || 1;
         if (record.leaveType !== 'None' && record.leaveType !== 'Rest') {
           if (!record.leavePaid) unpaidDays += duration;
@@ -1794,9 +1383,10 @@ const currentYY = currentYear % 100;
           if (record.dayType === 'Rest Day') restDays += duration;
           if (record.dayType === 'Public Holiday') publicHolidays += duration;
         }
-        if (record.dayType === 'Normal Day') otHours += record.otHours / standardOtHoursPerDay;
-        else if (record.dayType === 'Rest Day') restDayHours += record.otHours / standardOtHoursPerDay;
-        else if (record.dayType === 'Public Holiday') publicHolidayHours += record.otHours / standardOtHoursPerDay;
+        const recordedOtHours = Math.min(Math.max(Number(record.otHours) || 0, 0), standardOtHoursPerDay);
+        if (record.dayType === 'Normal Day') otHours += recordedOtHours / standardOtHoursPerDay;
+        else if (record.dayType === 'Rest Day') restDayHours += recordedOtHours / standardOtHoursPerDay;
+        else if (record.dayType === 'Public Holiday') publicHolidayHours += recordedOtHours / standardOtHoursPerDay;
       });
       }
 
@@ -1828,16 +1418,17 @@ const currentYY = currentYear % 100;
 
     if (legacy) {
       const normalDays = legacy.normalDays || legacy.attendanceDays || 0;
+      const normalDaysOnly = employeeDayType(emp, 'Rest Day') === 'Normal Day';
       return { 
         employeeId: emp.id, 
         month, 
         attendanceDays: legacy.attendanceDays ?? 0, 
-        normalDays: normalDays, 
-        restDays: legacy.restDays ?? 0, 
-        publicHolidays: legacy.publicHolidays ?? 0, 
-        otHours: migrateOt(legacy.otHours, 0), 
-        restDayHours: migrateOt(legacy.restDayHours, 0), 
-        publicHolidayHours: migrateOt(legacy.publicHolidayHours, 0), 
+        normalDays: normalDaysOnly ? legacy.attendanceDays ?? normalDays : normalDays,
+        restDays: normalDaysOnly ? 0 : legacy.restDays ?? 0,
+        publicHolidays: normalDaysOnly ? 0 : legacy.publicHolidays ?? 0,
+        otHours: migrateOt(legacy.otHours, 0) + (normalDaysOnly ? migrateOt(legacy.restDayHours, 0) + migrateOt(legacy.publicHolidayHours, 0) : 0),
+        restDayHours: normalDaysOnly ? 0 : migrateOt(legacy.restDayHours, 0),
+        publicHolidayHours: normalDaysOnly ? 0 : migrateOt(legacy.publicHolidayHours, 0),
         otReplacement: legacy.otReplacement ?? 0, 
         unpaidDays: legacy.unpaidDays ?? 0, 
         mcDays: legacy.mcDays ?? 0, 
@@ -1855,11 +1446,18 @@ const currentYY = currentYear % 100;
 
   const generatePayroll = (month: string, branchCode?: string, dryRun: boolean = false): PayrollRecord[] | void => {
     // ── Step 1: Build attendance from the same daily source used by Attendance/Advance tabs ──
-    const monthAttendance: Attendance[] = employees.map(emp => buildMonthlyAttendance(emp.id, month));
+    const employeesWithAttendance = new Set(dailyAttendance
+      .filter(record => record.date.startsWith(`${month}-`))
+      .map(record => record.employeeId));
+    const monthAttendance: Attendance[] = employees
+      .filter(employee => !employee.archivedDate && employeesWithAttendance.has(employee.id))
+      .map(emp => buildMonthlyAttendance(emp.id, month));
 
     const filteredAttendance = branchCode
       ? monthAttendance.filter(a => employees.find(e => e.id === a.employeeId)?.branchCode === branchCode)
       : monthAttendance;
+
+    if (filteredAttendance.length === 0) return [];
 
     // ── Step 2: Days in the pay month ────────────────────────────────────────
     const [yearStr, monthStr] = month.split('-');
@@ -1888,24 +1486,23 @@ const currentYY = currentYear % 100;
       return filteredAttendance.map(att => {
         const employee = employees.find(e => e.id === att.employeeId);
         if (!employee || employee.archivedDate) return null;
-        if (employee.createdDate && employee.createdDate.substring(0, 7) > month) return null;
-
         const existingPayroll = payrolls.find(p => p.employeeId === att.employeeId && p.month === month);
         const advance = advances.find(a =>
           a.employeeId === att.employeeId &&
           a.month === month &&
-          ['Approved', 'Paid', 'Bank File Generated'].includes(a.status)
+          ['Approved', 'Sent to Finance', 'Paid', 'Bank File Generated'].includes(a.status)
         );
         const payrollYear = parseInt(yearStr, 10);
         const age = getAgeFromIC(employee.icNumber, payrollYear);
 
         // ── Determine pay structure from project ──────────────────────────────
         const project = employee.projectId ? projects.find(p => p.id === employee.projectId) : null;
-        const payStructure = project?.payStructure || '8+4';
+        const payStructure = (employee.nationality || '').trim().toLowerCase() === 'malaysian' ? '8+3' : '8+4';
         const table = payStructure === '8+3' ? eightPlusThreeTable : eightPlusFourTable;
 
         // ── Basic salary & rates ──────────────────────────────────────────────
         const basicSalary = employee.basicSalary;
+        const monthlyAllowance = Math.max(0, Number(employee.monthlyAllowance) || 0);
         const dailyRate = basicSalary / daysInMonth;
         const employeeHourlyFallback = (basicSalary / 26) / 8;
         const normalOtRow = getTableRow(table, 'Normal Day OT', { hourlyRate: employeeHourlyFallback, multiplier: 1.5, hours: payStructure === '8+3' ? 3 : 4 });
@@ -1954,7 +1551,7 @@ const currentYY = currentYear % 100;
         const manualAdjustment = existingPayroll?.manualAdjustment || 0;
 
         // ── Step 5: Gross Pay ─────────────────────────────────────────────────
-        const grossEarnings = basicSalary + otPay + restDayPay + publicHolidayPay + otReplacementPay + sumReimbursements + manualAdjustment;
+        const grossEarnings = basicSalary + monthlyAllowance + otPay + restDayPay + publicHolidayPay + otReplacementPay + sumReimbursements + manualAdjustment;
 
         // ── Step 6: EPF ───────────────────────────────────────────────────────
         // Statutory basis follows the final gross for the month after unpaid leave.
@@ -1975,7 +1572,9 @@ const currentYY = currentYear % 100;
         const socsoEmployee = socso.employee;
         const socsoEmployer = socso.employer;
 
-        const sip = getSIPContribution(statutoryBasis, eisTableData);
+        const sip = isNepaleseEmployee(employee)
+          ? { employee: 0, employer: 0 }
+          : getSIPContribution(statutoryBasis, eisTableData);
         const sipEmployee = sip.employee;
         const sipEmployer = sip.employer;
 
@@ -2008,6 +1607,7 @@ const currentYY = currentYear % 100;
           employeeId: att.employeeId,
           month,
           basicSalary,
+          monthlyAllowance,
           otPay,
           restDayPay,
           publicHolidayPay,
@@ -2066,9 +1666,8 @@ const currentYY = currentYear % 100;
     }
 
     setPayrolls(prevPayrolls => {
-      const otherPayrolls = prevPayrolls.filter(
-        p => p.month !== month || (branchCode && employees.find(e => e.id === p.employeeId)?.branchCode !== branchCode)
-      );
+      const generatedIds = new Set(payrollsToSave.map(payroll => payroll.employeeId));
+      const otherPayrolls = prevPayrolls.filter(p => p.month !== month || !generatedIds.has(p.employeeId));
       return [...otherPayrolls, ...payrollsToSave];
     });
 
@@ -2078,6 +1677,7 @@ const currentYY = currentYear % 100;
         console.error('Failed to save payrolls to database:', err);
       });
     }
+    return payrollsToSave;
   };
 
   const finalizePayroll = (employeeId: string, month: string) => {
@@ -2134,6 +1734,19 @@ const currentYY = currentYear % 100;
       db.savePayrollRecord(updatedPayroll).catch(err => {
         console.error('Failed to save payroll to database:', err);
       });
+    }
+  };
+
+  const submitPayrollToFinance = (employeeIds: string[], month: string) => {
+    const updatedPayrolls: PayrollRecord[] = [];
+    setPayrolls(prev => prev.map(payroll => {
+      if (payroll.month !== month || !employeeIds.includes(payroll.employeeId)) return payroll;
+      const updated = { ...payroll, status: 'Paid' as const };
+      updatedPayrolls.push(updated);
+      return updated;
+    }));
+    if (updatedPayrolls.length > 0) {
+      db.batchSavePayrolls(updatedPayrolls).catch(err => console.error('Failed to submit payroll to finance:', err));
     }
   };
 
@@ -2292,15 +1905,35 @@ const currentYY = currentYear % 100;
     }
   };
 
-  const updateSettings = (newSettings: Partial<PayrollSettings>) => {
-    setSettings(prev => {
-      const updated = { ...prev, ...newSettings };
-      // Save to database
-      db.updatePayrollSettings(newSettings).catch(err => {
-        console.error('Failed to update settings in database:', err);
-      });
-      return updated;
-    });
+  const updateSettings = async (newSettings: Partial<PayrollSettings>) => {
+    for (const field of ['halfAdvance', 'fullAdvance'] as const) {
+      if (newSettings[field] !== undefined && (!Number.isFinite(newSettings[field]) || newSettings[field]! < 0)) {
+        throw new Error('Advance amounts must be valid, non-negative numbers.');
+      }
+    }
+    const advancePolicyFields = ['halfAdvance', 'fullAdvance', 'minHalfAdvanceDays', 'minFullAdvanceDays', 'advanceCalculationStartDate', 'advanceCalculationEndDate', 'advancePaymentDate'] as const;
+    const advancePolicyChanged = advancePolicyFields.some(field => newSettings[field] !== undefined && Number(newSettings[field]) !== Number(settings[field]));
+    const affectedAdvances = advances.filter(advance =>
+      advancePolicyChanged &&
+      advance.status !== 'Not Generated' &&
+      !LOCKED_ADVANCE_STATUSES.includes(advance.status)
+    )
+      .map(advance => ({ ...advance, status: 'Regeneration Needed' as const }));
+
+    // Invalidate first: if settings cannot be saved, records remain safely
+    // flagged rather than leaving previously approved amounts silently stale.
+    if (affectedAdvances.length > 0) {
+      if (!await db.batchSaveAdvances(affectedAdvances)) {
+        throw new Error('Unable to mark affected advances for regeneration. Settings were not saved.');
+      }
+      setAdvances(prev => prev.map(advance => affectedAdvances.find(affected =>
+        affected.employeeId === advance.employeeId && affected.month === advance.month
+      ) || advance));
+    }
+    if (!await db.updatePayrollSettings({ ...settings, ...newSettings })) {
+      throw new Error('Unable to save payroll settings. Please try again.');
+    }
+    setSettings(prev => ({ ...prev, ...newSettings }));
   };
 
   return (
@@ -2314,7 +1947,12 @@ const currentYY = currentYear % 100;
         advances,
         payrolls,
         settings,
+        isLoading,
+        loadError,
+        retryLoad,
         addEmployee,
+        addEmployees,
+        replaceImportedEmployee,
         updateEmployee,
         deleteEmployee,
         archiveEmployee,
@@ -2328,16 +1966,22 @@ const currentYY = currentYear % 100;
         saveAttendance,
         saveDailyAttendance,
         deleteDailyAttendance,
+        emptyAttendanceMonth,
         getMonthlyAttendance,
+        getAdvanceAttendance,
         createAttendanceCycle,
         getAttendanceCycle,
         completeAttendanceCycle,
         generateAdvances,
         createSingleAdvance,
+        regenerateAdvance,
         approveAdvance,
+        sendAdvancesToFinance,
         payAdvance,
         markAdvanceBankFileGenerated,
         deleteAdvanceRecords,
+        revertAdvanceMonth,
+        revertAdvances,
         generatePayroll,
         finalizePayroll,
         updatePayrollAdjustments,
@@ -2348,6 +1992,7 @@ const currentYY = currentYear % 100;
         generatePaymentList,
         confirmPayment,
         markAsPaid,
+        submitPayrollToFinance,
         updateSettings,
         getCalculatedAttendance,
       }}

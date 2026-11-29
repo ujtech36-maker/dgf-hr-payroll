@@ -6,20 +6,14 @@ import type { Employee, Branch, Attendance, AttendanceCycle, AdvancePayment, Pay
 // =============================================
 
 export async function fetchEmployees(): Promise<Employee[]> {
-  if (!isSupabaseAvailable() || !supabase) {
-    console.log('Supabase not available, using local storage');
-    return [];
-  }
+  if (!isSupabaseAvailable() || !supabase) throw new Error("Database connection is unavailable.");
 
   const { data, error } = await supabase
     .from('employees')
     .select('*')
     .order('created_at', { ascending: false });
 
-  if (error) {
-    console.error('Error fetching employees:', error);
-    return [];
-  }
+  if (error) throw new Error("fetchEmployees failed: " + error.message);
 
   return data.map(emp => ({
     id: emp.id,
@@ -31,7 +25,7 @@ export async function fetchEmployees(): Promise<Employee[]> {
     branchCode: emp.branch_code,
     basicSalary: Number(emp.basic_salary),
     bankName: emp.bank_name || '',
-    accountNumber: emp.account_number || '',
+    accountNumber: emp.bank_name?.trim().toUpperCase() === 'CASH' ? '-' : (emp.account_number || ''),
     epfNumber: emp.epf_number || '',
     socsoNumber: emp.socso_number || '',
     status: emp.status as 'Active' | 'Inactive',
@@ -40,14 +34,17 @@ export async function fetchEmployees(): Promise<Employee[]> {
     projectId: emp.project_id || undefined,
     nationality: emp.nationality || '',
     stateCode: emp.state_code || '',
-    dateOfJoin: emp.date_of_join || emp.created_date || undefined,
+    dateOfJoin: emp.date_of_join || undefined,
+    inactiveDate: emp.inactive_date || undefined,
+    monthlyAllowance: Number(emp.monthly_allowance) || 0,
     gender: emp.gender || '',
     telephoneNumber: emp.telephone_number || '',
     residentialAddress: emp.residential_address || '',
     normalOtMonthlyTarget: emp.normal_ot_monthly_target == null ? undefined : Number(emp.normal_ot_monthly_target),
     workShift: emp.work_shift || '',
     otShift: emp.ot_shift || '',
-    offDay: emp.off_day || '',
+    offDay: emp.off_day || 'N/A',
+    paymentStructure: emp.payment_structure === '8+3' ? '8+3' : emp.payment_structure === '8+4' ? '8+4' : undefined,
   }));
 }
 
@@ -66,13 +63,17 @@ export async function createEmployee(employee: Employee): Promise<boolean> {
       branch_code: employee.branchCode,
       basic_salary: employee.basicSalary,
       bank_name: employee.bankName || null,
-      account_number: employee.accountNumber || null,
+      account_number: employee.bankName?.trim().toUpperCase() === 'CASH' ? '-' : (employee.accountNumber || null),
       epf_number: employee.epfNumber || null,
       socso_number: employee.socsoNumber || null,
       status: employee.status,
       created_date: employee.createdDate || null,
+      date_of_join: employee.dateOfJoin || null,
+      inactive_date: employee.inactiveDate || null,
+      monthly_allowance: employee.monthlyAllowance ?? 0,
       archived_date: employee.archivedDate || null,
       project_id: employee.projectId || null,
+      payment_structure: employee.paymentStructure || (employee.nationality?.toLowerCase() === 'malaysian' ? '8+3' : '8+4'),
       nationality: employee.nationality || null,
       state_code: employee.stateCode || null,
       gender: employee.gender || null,
@@ -91,6 +92,69 @@ export async function createEmployee(employee: Employee): Promise<boolean> {
   return true;
 }
 
+export async function batchCreateEmployees(employees: Employee[]): Promise<Employee[]> {
+  if (!isSupabaseAvailable() || !supabase || employees.length === 0) return [];
+
+  const rows = employees.map(employee => ({
+    id: employee.id,
+    employee_no: employee.employeeNo,
+    full_name: employee.fullName,
+    ic_number: employee.icNumber,
+    position: employee.position,
+    branch: employee.branch,
+    branch_code: employee.branchCode,
+    basic_salary: employee.basicSalary,
+    bank_name: employee.bankName || null,
+    account_number: employee.bankName?.trim().toUpperCase() === 'CASH' ? '-' : (employee.accountNumber || null),
+    epf_number: employee.epfNumber || null,
+    socso_number: employee.socsoNumber || null,
+    status: employee.status,
+    created_date: employee.createdDate || null,
+    date_of_join: employee.dateOfJoin || null,
+    inactive_date: employee.inactiveDate || null,
+    monthly_allowance: employee.monthlyAllowance ?? 0,
+    archived_date: employee.archivedDate || null,
+    project_id: employee.projectId || null,
+    nationality: employee.nationality || null,
+    state_code: employee.stateCode || null,
+    gender: employee.gender || null,
+    telephone_number: employee.telephoneNumber || null,
+    residential_address: employee.residentialAddress || null,
+    normal_ot_monthly_target: employee.normalOtMonthlyTarget ?? null,
+    work_shift: employee.workShift || null,
+    ot_shift: employee.otShift || null,
+    off_day: employee.offDay || null,
+  }));
+
+  const savedEmployees: Employee[] = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    let row = rows[index];
+    let lastError: any = null;
+
+    // Employee-number validation is enforced by a database trigger. If a
+    // stale browser backup calculated the number incorrectly, use the exact
+    // next number requested by the database and retry this row.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const { data, error } = await supabase.from('employees').insert(row).select('id, employee_no').single();
+      if (!error) {
+        savedEmployees.push({ ...employees[index], employeeNo: data?.employee_no || row.employee_no });
+        lastError = null;
+        break;
+      }
+      lastError = error;
+      const expected = error.message.match(/Next employee number for [A-Z]+ is ([A-Z]+\d{3})/i)?.[1];
+      if (!expected) break;
+      row = { ...row, employee_no: expected };
+    }
+
+    if (lastError) {
+      console.error('Error creating employees in batch:', lastError);
+      throw new Error(`Employee batch could not be saved to the database: ${lastError.message}`);
+    }
+  }
+  return savedEmployees;
+}
+
 export async function updateEmployee(id: string, updates: Partial<Employee>): Promise<boolean> {
   if (!isSupabaseAvailable() || !supabase) return false;
 
@@ -104,12 +168,17 @@ export async function updateEmployee(id: string, updates: Partial<Employee>): Pr
   if (updates.basicSalary !== undefined) dbUpdates.basic_salary = updates.basicSalary;
   if (updates.bankName !== undefined) dbUpdates.bank_name = updates.bankName;
   if (updates.accountNumber !== undefined) dbUpdates.account_number = updates.accountNumber;
+  if (updates.bankName?.trim().toUpperCase() === 'CASH') dbUpdates.account_number = '-';
   if (updates.epfNumber !== undefined) dbUpdates.epf_number = updates.epfNumber;
   if (updates.socsoNumber !== undefined) dbUpdates.socso_number = updates.socsoNumber;
   if (updates.status) dbUpdates.status = updates.status;
   if (updates.createdDate !== undefined) dbUpdates.created_date = updates.createdDate;
+  if (updates.dateOfJoin !== undefined) dbUpdates.date_of_join = updates.dateOfJoin || null;
+  if (updates.inactiveDate !== undefined) dbUpdates.inactive_date = updates.inactiveDate || null;
+  if (updates.paymentStructure !== undefined) dbUpdates.payment_structure = updates.paymentStructure;
+  if (updates.monthlyAllowance !== undefined) dbUpdates.monthly_allowance = updates.monthlyAllowance;
   if ('archivedDate' in updates) dbUpdates.archived_date = updates.archivedDate; // Allow null to clear the field
-  if (updates.projectId !== undefined) dbUpdates.project_id = updates.projectId; // Allow mapping string or null
+  if ('projectId' in updates) dbUpdates.project_id = updates.projectId || null;
   if (updates.nationality !== undefined) dbUpdates.nationality = updates.nationality;
   if (updates.stateCode !== undefined) dbUpdates.state_code = updates.stateCode;
   if (updates.gender !== undefined) dbUpdates.gender = updates.gender;
@@ -152,15 +221,12 @@ export async function deleteEmployee(id: string): Promise<boolean> {
 // =============================================
 
 export async function fetchProjects(): Promise<Project[]> {
-  if (!isSupabaseAvailable() || !supabase) return [];
+  if (!isSupabaseAvailable() || !supabase) throw new Error("Database connection is unavailable.");
   const { data, error } = await supabase
     .from('projects')
     .select('*')
     .order('name');
-  if (error) {
-    console.error('Error fetching projects:', error);
-    return [];
-  }
+  if (error) throw new Error("fetchProjects failed: " + error.message);
   return data.map(p => ({
     id: p.id,
     name: p.name,
@@ -227,43 +293,19 @@ export async function deleteProject(id: string): Promise<boolean> {
 // =============================================
 
 export async function fetchBranches(): Promise<Branch[]> {
-  if (!isSupabaseAvailable() || !supabase) {
-    console.log('Supabase not available, using local storage');
-    return [];
-  }
+  if (!isSupabaseAvailable() || !supabase) throw new Error("Database connection is unavailable.");
 
   const { data, error } = await supabase
     .from('branches')
     .select('*')
-    .order('code');
+    .order('created_at', { ascending: false });
 
-  if (error) {
-    // Check if error is because table doesn't exist
-    if (error.code === 'PGRST205' || error.message.includes('Could not find')) {
-      console.log('%c━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━', 'color: #ef4444; font-weight: bold;');
-      console.log('%c⚠️ DATABASE SETUP REQUIRED', 'color: #ef4444; font-weight: bold; font-size: 16px;');
-      console.log('%c━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━', 'color: #ef4444; font-weight: bold;');
-      console.log('%c');
-      console.log('%cThe "branches" table is missing from your database.', 'font-size: 14px;');
-      console.log('%c');
-      console.log('%cQuick Fix (5 minutes):', 'color: #10b981; font-weight: bold; font-size: 14px;');
-      console.log('%c1. Open Supabase: https://app.supabase.com', 'font-size: 12px;');
-      console.log('%c2. Go to SQL Editor → New Query', 'font-size: 12px;');
-      console.log('%c3. Copy content from: add-branches-table.sql', 'font-size: 12px;');
-      console.log('%c4. Paste and click RUN', 'font-size: 12px;');
-      console.log('%c5. Refresh this page', 'font-size: 12px;');
-      console.log('%c');
-      console.log('%c📄 See SETUP_BRANCHES_TABLE.md for detailed instructions', 'color: #3b82f6; font-size: 12px;');
-      console.log('%c━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━', 'color: #ef4444; font-weight: bold;');
-      return [];
-    }
-    console.error('Error fetching branches:', error);
-    return [];
-  }
+  if (error) throw new Error("fetchBranches failed: " + error.message);
 
   return data.map(br => ({
     code: br.code,
     name: br.name,
+    createdAt: br.created_at || undefined,
     location: br.location || '',
     state: br.state || '',
     address: br.address || '',
@@ -337,17 +379,14 @@ export async function deleteBranch(code: string): Promise<boolean> {
 // =============================================
 
 export async function fetchAttendance(): Promise<Attendance[]> {
-  if (!isSupabaseAvailable() || !supabase) return [];
+  if (!isSupabaseAvailable() || !supabase) throw new Error("Database connection is unavailable.");
 
   const { data, error } = await supabase
     .from('attendance')
     .select('*')
     .order('month', { ascending: false });
 
-  if (error) {
-    console.error('Error fetching attendance:', error);
-    return [];
-  }
+  if (error) throw new Error("fetchAttendance failed: " + error.message);
 
   return data.map(att => ({
     employeeId: att.employee_id,
@@ -395,20 +434,39 @@ export async function saveAttendance(attendance: Attendance): Promise<boolean> {
   return true;
 }
 
+export async function deleteAttendanceByMonth(month: string): Promise<boolean> {
+  if (!isSupabaseAvailable() || !supabase) return false;
+
+  const { error } = await supabase
+    .from('attendance')
+    .delete()
+    .eq('month', month);
+
+  if (error) {
+    console.error('Error deleting monthly attendance:', error);
+    return false;
+  }
+  return true;
+}
+
 // Daily attendance is the source used by the calendar and employee timesheet.
 // Keep it separate from the monthly summary so date-level edits are shared across devices.
-export async function fetchDailyAttendance(): Promise<DailyAttendance[]> {
-  if (!isSupabaseAvailable() || !supabase) return [];
+export async function fetchDailyAttendance(employeeId?: string, month?: string): Promise<DailyAttendance[]> {
+  if (!isSupabaseAvailable() || !supabase) throw new Error("Database connection is unavailable.");
 
-  const { data, error } = await supabase
+  let query = supabase
     .from('daily_attendance')
     .select('*')
     .order('date', { ascending: true });
-
-  if (error) {
-    console.error('Error fetching daily attendance:', error);
-    return [];
+  if (employeeId) query = query.eq('employee_id', employeeId);
+  if (month) {
+    const [year, monthNumber] = month.split('-').map(Number);
+    const end = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+    query = query.gte('date', `${month}-01`).lte('date', `${month}-${end}`);
   }
+  const { data, error } = await query;
+
+  if (error) throw new Error("fetchDailyAttendance failed: " + error.message);
 
   return (data || []).map((row: any) => ({
     id: row.id,
@@ -472,22 +530,39 @@ export async function deleteDailyAttendance(ids: string[]): Promise<boolean> {
   return true;
 }
 
+export async function deleteDailyAttendanceByMonth(month: string): Promise<boolean> {
+  if (!isSupabaseAvailable() || !supabase) return false;
+
+  const [year, monthNumber] = month.split('-').map(Number);
+  const nextMonthDate = new Date(Date.UTC(year, monthNumber, 1));
+  const nextMonth = `${nextMonthDate.getUTCFullYear()}-${String(nextMonthDate.getUTCMonth() + 1).padStart(2, '0')}-01`;
+
+  const { error } = await supabase
+    .from('daily_attendance')
+    .delete()
+    .gte('date', `${month}-01`)
+    .lt('date', nextMonth);
+
+  if (error) {
+    console.error('Error deleting monthly daily attendance:', error);
+    return false;
+  }
+  return true;
+}
+
 // =============================================
 // ATTENDANCE CYCLES
 // =============================================
 
 export async function fetchAttendanceCycles(): Promise<AttendanceCycle[]> {
-  if (!isSupabaseAvailable() || !supabase) return [];
+  if (!isSupabaseAvailable() || !supabase) throw new Error("Database connection is unavailable.");
 
   const { data, error } = await supabase
     .from('attendance_cycles')
     .select('*')
     .order('month', { ascending: false });
 
-  if (error) {
-    console.error('Error fetching attendance cycles:', error);
-    return [];
-  }
+  if (error) throw new Error("fetchAttendanceCycles failed: " + error.message);
 
   return data.map(cycle => ({
     id: cycle.id,
@@ -548,17 +623,14 @@ export async function updateAttendanceCycle(id: string, updates: Partial<Attenda
 // =============================================
 
 export async function fetchAdvancePayments(): Promise<AdvancePayment[]> {
-  if (!isSupabaseAvailable() || !supabase) return [];
+  if (!isSupabaseAvailable() || !supabase) throw new Error("Database connection is unavailable.");
 
   const { data, error } = await supabase
     .from('advance_payments')
     .select('*')
     .order('month', { ascending: false });
 
-  if (error) {
-    console.error('Error fetching advance payments:', error);
-    return [];
-  }
+  if (error) throw new Error("fetchAdvancePayments failed: " + error.message);
 
   return data.map(adv => ({
     employeeId: adv.employee_id,
@@ -590,7 +662,7 @@ export async function saveAdvancePayment(advance: AdvancePayment): Promise<boole
 
   if (error) {
     console.error('Error saving advance payment:', error);
-    return false;
+    throw new Error(`Unable to save advance (${error.code}): ${error.message}${error.code === '23514' ? ' Apply supabase/migrations/20261117_advance_payment_statuses.sql in Supabase SQL Editor.' : ''}`);
   }
   return true;
 }
@@ -600,22 +672,20 @@ export async function saveAdvancePayment(advance: AdvancePayment): Promise<boole
 // =============================================
 
 export async function fetchPayrollRecords(): Promise<PayrollRecord[]> {
-  if (!isSupabaseAvailable() || !supabase) return [];
+  if (!isSupabaseAvailable() || !supabase) throw new Error("Database connection is unavailable.");
 
   const { data, error } = await supabase
     .from('payroll_records')
     .select('*')
     .order('month', { ascending: false });
 
-  if (error) {
-    console.error('Error fetching payroll records:', error);
-    return [];
-  }
+  if (error) throw new Error("fetchPayrollRecords failed: " + error.message);
 
   return data.map(pr => ({
     employeeId: pr.employee_id,
     month: pr.month,
     basicSalary: Number(pr.basic_salary) || 0,
+    monthlyAllowance: Number(pr.monthly_allowance) || 0,
     otPay: Number(pr.ot_pay) || 0,
     restDayPay: Number(pr.rest_day_pay) || 0,
     publicHolidayPay: Number(pr.public_holiday_pay) || 0,
@@ -653,6 +723,7 @@ export async function savePayrollRecord(payroll: PayrollRecord): Promise<boolean
       employee_id: payroll.employeeId,
       month: payroll.month,
       basic_salary: payroll.basicSalary,
+      monthly_allowance: payroll.monthlyAllowance || 0,
       ot_pay: payroll.otPay,
       rest_day_pay: payroll.restDayPay,
       public_holiday_pay: payroll.publicHolidayPay,
@@ -694,17 +765,14 @@ export async function savePayrollRecord(payroll: PayrollRecord): Promise<boolean
 // =============================================
 
 export async function fetchPayrollSettings(): Promise<PayrollSettings | null> {
-  if (!isSupabaseAvailable() || !supabase) return null;
+  if (!isSupabaseAvailable() || !supabase) throw new Error("Database connection is unavailable.");
 
   const { data: rows, error } = await supabase
     .from('payroll_settings')
     .select('*')
     .limit(1);
 
-  if (error) {
-    console.error('Error fetching payroll settings:', error);
-    return null;
-  }
+  if (error) throw new Error("fetchPayrollSettings failed: " + error.message);
 
   if (!rows || rows.length === 0) return null;
   const data = rows[0];
@@ -806,15 +874,28 @@ export async function updatePayrollSettings(settings: Partial<PayrollSettings>):
   if (settings.annualLeaveProRata !== undefined) dbUpdates.annual_leave_pro_rata = settings.annualLeaveProRata;
   if (settings.statutoryTableUploaded !== undefined) dbUpdates.statutory_table_uploaded = settings.statutoryTableUploaded;
 
-  // Update first row (there should only be one) by using a neq filter to satisfy PostgREST
-  const { error } = await supabase
+  // Update the existing settings row (there should only be one).
+  const { data: updatedRows, error } = await supabase
     .from('payroll_settings')
     .update(dbUpdates)
-    .neq('id', '00000000-0000-0000-0000-000000000000');
+    .neq('id', '00000000-0000-0000-0000-000000000000')
+    .select('id');
 
   if (error) {
     console.error('Error updating payroll settings:', error);
-    return false;
+    throw new Error(`Unable to save payroll settings: ${error.message}`);
+  }
+
+  // A new staging database may have the table but no seed row. Create it on
+  // the first save so policy edits persist instead of silently updating zero rows.
+  if (!updatedRows || updatedRows.length === 0) {
+    const { error: insertError } = await supabase
+      .from('payroll_settings')
+      .insert(dbUpdates);
+    if (insertError) {
+      console.error('Error creating initial payroll settings row:', insertError);
+      throw new Error(`Unable to save payroll settings: ${insertError.message}`);
+    }
   }
   return true;
 }
@@ -853,7 +934,28 @@ export async function batchSaveAttendance(attendanceList: Attendance[]): Promise
 export async function batchSaveAdvances(advances: AdvancePayment[]): Promise<boolean> {
   if (!isSupabaseAvailable() || !supabase) return false;
 
-  const dbRecords = advances.map(adv => ({
+  // The UI can still contain stale local advances after an employee was
+  // removed from staging. Preflight the foreign keys so one orphaned record
+  // does not reject the whole regeneration batch.
+  const employeeIds = Array.from(new Set(advances.map(adv => adv.employeeId)));
+  const { data: employeeRows, error: employeeLookupError } = await supabase
+    .from('employees')
+    .select('id')
+    .in('id', employeeIds);
+
+  if (employeeLookupError) {
+    console.error('Error checking advance employee references:', employeeLookupError);
+    throw new Error(`Unable to verify advance employees: ${employeeLookupError.message}`);
+  }
+
+  const validEmployeeIds = new Set((employeeRows || []).map(row => row.id));
+  const uniqueAdvances = new Map<string, AdvancePayment>();
+  advances.forEach(advance => {
+    if (validEmployeeIds.has(advance.employeeId)) {
+      uniqueAdvances.set(`${advance.employeeId}|${advance.month}`, advance);
+    }
+  });
+  const dbRecords = Array.from(uniqueAdvances.values()).map(adv => ({
     employee_id: adv.employeeId,
     month: adv.month,
     attendance_range: adv.attendanceRange,
@@ -863,6 +965,9 @@ export async function batchSaveAdvances(advances: AdvancePayment[]): Promise<boo
     payment_date: adv.paymentDate || null,
   }));
 
+  // All affected records were local-only/orphaned in this database.
+  if (dbRecords.length === 0) return true;
+
   const { error } = await supabase
     .from('advance_payments')
     .upsert(dbRecords, {
@@ -871,7 +976,7 @@ export async function batchSaveAdvances(advances: AdvancePayment[]): Promise<boo
 
   if (error) {
     console.error('Error batch saving advances:', error);
-    return false;
+    throw new Error(`Unable to save advances (${error.code}): ${error.message}${error.code === '23514' ? ' Apply supabase/migrations/20261117_advance_payment_statuses.sql in Supabase SQL Editor.' : ''}`);
   }
   return true;
 }
@@ -892,6 +997,21 @@ export async function deleteAdvancePayments(employeeIds: string[], month: string
   return true;
 }
 
+export async function deleteAllAdvancePayments(month: string): Promise<boolean> {
+  if (!isSupabaseAvailable() || !supabase) return false;
+
+  const { error } = await supabase
+    .from('advance_payments')
+    .delete()
+    .eq('month', month);
+
+  if (error) {
+    console.error('Error deleting monthly advance payments:', error);
+    return false;
+  }
+  return true;
+}
+
 export async function batchSavePayrolls(payrolls: PayrollRecord[]): Promise<boolean> {
   if (!isSupabaseAvailable() || !supabase) return false;
 
@@ -899,6 +1019,7 @@ export async function batchSavePayrolls(payrolls: PayrollRecord[]): Promise<bool
     employee_id: pr.employeeId,
     month: pr.month,
     basic_salary: pr.basicSalary,
+    monthly_allowance: pr.monthlyAllowance || 0,
     ot_pay: pr.otPay,
     rest_day_pay: pr.restDayPay,
     public_holiday_pay: pr.publicHolidayPay,

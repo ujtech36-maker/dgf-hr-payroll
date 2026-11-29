@@ -5,8 +5,10 @@ import WorkspaceTabs from './WorkspaceTabs';
 import MultiAttendanceEditor from './MultiAttendanceEditor';
 import PayrollPreview from './PayrollPreview';
 import PayrollAdjustmentsModal from './PayrollAdjustmentsModal';
+import { isNepaleseEmployee } from '../utils/employeeDayType';
 
 interface Employee {
+  nationality?: string;
   id: string;
   employeeNo: string;
   name: string;
@@ -20,6 +22,7 @@ interface PayrollRecord {
   employeeId: string;
   month: string;
   basicSalary: number;
+  monthlyAllowance?: number;
   grossSalary: number;
   grossEarnings: number;
   epfEmployee: number;
@@ -81,6 +84,7 @@ interface PayrollWorkspaceProps {
 }
 
 export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
+  const isNepalese = isNepaleseEmployee(props.employee);
   const [activeTab, setActiveTab] = useState('Employee Details');
   const [bulkEditMode, setBulkEditMode] = useState(false);
   const [showAdjustmentsModal, setShowAdjustmentsModal] = useState(false);
@@ -294,7 +298,7 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                         payroll?.status === 'Finalized' ? 'bg-green-100 text-green-800' :
                         'bg-orange-100 text-orange-800'
                       }`}>
-                        {payroll?.status || 'Draft'}
+                        {payroll?.status === 'Paid' ? 'Submit to Finance' : (payroll?.status || 'Draft')}
                       </span>
                     </div>
                   </div>
@@ -354,7 +358,7 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
             payroll!.status === 'Finalized' ? 'bg-green-100 text-green-800' :
             'bg-orange-100 text-orange-800'
           }`}>
-            {payroll!.status}
+            {payroll!.status === 'Paid' ? 'Submit to Finance' : payroll!.status}
           </span>
         </div>
       </div>
@@ -400,7 +404,7 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                       payroll!.status === 'Finalized' ? 'bg-green-100 text-green-800' :
                       'bg-orange-100 text-orange-800'
                     }`}>
-                      {payroll!.status}
+                      {payroll!.status === 'Paid' ? 'Submit to Finance' : payroll!.status}
                     </span>
                     {payroll!.status === 'Finalized' && props.onRevertToDraft && (
                       <button
@@ -465,7 +469,7 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
 
             {needsRecalculation && !editingAttendance && (
               <div className="mb-4 p-3 bg-orange-50 border border-orange-200 rounded-lg text-sm text-orange-800">
-                <strong>Recalculation Required:</strong> Attendance has been updated. Click "Recalculate Payroll" to update salary calculations.
+                <strong>Recalculation Required:</strong> Employee allowance or attendance has changed. Click "Recalculate Payroll" to update salary calculations.
               </div>
             )}
 
@@ -494,7 +498,7 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                       className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg"
                     />
                   </div>
-                  <div>
+                  {!isNepalese && <><div>
                     <label className="text-xs text-slate-600">Rest Days</label>
                     <input
                       type="number"
@@ -538,6 +542,7 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                       className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg"
                     />
                   </div>
+                  </>}
                   <div>
                     <label className="text-xs text-slate-600">OT Replacement</label>
                     <input
@@ -631,7 +636,7 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                     <p className="text-xs text-slate-600">Normal OT Hours</p>
                     <p className="text-lg font-semibold text-slate-900">{activeAttendance?.otHours?.toFixed(2) || '0.00'} h</p>
                   </div>
-                  <div>
+                  {!isNepalese && <><div>
                     <p className="text-xs text-slate-600">Rest Days</p>
                     <p className="text-lg font-semibold text-slate-900">{activeAttendance?.restDays || 0} days</p>
                   </div>
@@ -647,6 +652,7 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                     <p className="text-xs text-slate-600">PH OT Hours</p>
                     <p className="text-lg font-semibold text-slate-900">{activeAttendance?.publicHolidayHours?.toFixed(2) || '0.00'} h</p>
                   </div>
+                  </>}
                   <div>
                     <p className="text-xs text-slate-600">OT Replacement</p>
                     <p className="text-lg font-semibold text-slate-900">{activeAttendance?.otReplacement || 0} days</p>
@@ -729,6 +735,10 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                       <span className="font-medium text-slate-900">RM {(payroll.basicSalary || 0).toFixed(2)}</span>
                     </div>
                     <div className="flex items-center justify-between py-1.5 border-b border-slate-100">
+                      <span className="text-sm text-slate-600">Monthly Allowance</span>
+                      <span className="font-medium text-slate-900">RM {(payroll.monthlyAllowance || 0).toFixed(2)}</span>
+                    </div>
+                    <div className="flex items-center justify-between py-1.5 border-b border-slate-100">
                       <span className="text-sm text-slate-500">
                         Normal Day OT 
                         <span className="block text-xs text-slate-400">
@@ -739,6 +749,7 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                     </div>
                     {(() => {
                       const fallbackHourlyRate = (payroll.basicSalary / 26) / 8;
+                      if (isNepalese) return null;
                       const restDayBasePay = (activeAttendance?.restDays || 0) *
                         (payroll.restDayHoursPerDay || 8) *
                         (payroll.restDayHourlyRate || fallbackHourlyRate) *
@@ -823,13 +834,13 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                           </span>
                           <span className="text-sm font-medium text-red-600">RM {(payroll.socsoEmployee || 0).toFixed(2)}</span>
                         </div>
-                        <div className="flex items-center justify-between py-1.5 border-b border-slate-100">
+                        {!isNepalese && (<div className="flex items-center justify-between py-1.5 border-b border-slate-100">
                           <span className="text-sm text-slate-500">
-                            EIS / SIP
+                            EIS / SIP (Employee)
                             <span className="block text-xs text-slate-400">basis: gross - unpaid</span>
                           </span>
                           <span className="text-sm font-medium text-red-600">RM {(payroll.sipEmployee || 0).toFixed(2)}</span>
-                        </div>
+                        </div>)}
                         <div className="flex items-center justify-between py-1.5 border-b border-slate-100">
                           <span className="text-sm text-slate-500 flex flex-col">
                             Unpaid Days Deduction
@@ -888,10 +899,10 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                       <p className="text-xs text-slate-500">SOCSO (Employer)</p>
                       <p className="text-sm font-semibold text-slate-700">RM {(payroll.socsoEmployer || 0).toFixed(2)}</p>
                     </div>
-                    <div className="text-center">
+                    {!isNepalese && (<div className="text-center">
                       <p className="text-xs text-slate-500">EIS (Employer)</p>
                       <p className="text-sm font-semibold text-slate-700">RM {(payroll.sipEmployer || 0).toFixed(2)}</p>
-                    </div>
+                    </div>)}
                   </div>
                 </div>
 
@@ -944,7 +955,7 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                         title={needsRecalculation ? "Recalculation required before payment" : "Mark salary as paid"}
                       >
                         <DollarSign className="w-4 h-4" />
-                        Pay Salary
+                        Submit to Finance
                       </button>
                     )}
                   </div>

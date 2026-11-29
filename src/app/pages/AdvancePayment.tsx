@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useBlocker } from 'react-router-dom';
 import { usePayroll, Attendance, Employee } from '../context/PayrollContext';
-import { Search, Eye, CheckSquare, Square, Calculator, CheckCircle, Upload, FileDown, AlertCircle, X, BadgeCheck, Printer } from 'lucide-react';
+import { Search, Eye, CheckSquare, Square, Calculator, CheckCircle, Upload, FileDown, AlertCircle, X, BadgeCheck, Printer, RefreshCw, Send } from 'lucide-react';
 import { toast } from 'sonner';
 import * as XLSX from 'xlsx';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -12,9 +12,10 @@ import AdvanceGeneratePreview from '../components/AdvanceGeneratePreview';
 import AdvanceApprovePreview from '../components/AdvanceApprovePreview';
 import BankUploadPreview from '../components/BankUploadPreview';
 import AdvancePaymentHistoryPreview from '../components/AdvancePaymentHistoryPreview';
+import { createAdvanceSlipPdf, printAdvanceSlipPdf } from '../utils/advanceSlipPdf';
 
 export default function AdvancePayment() {
-  const { employees, branches, attendance, advances, payrolls, settings, generateAdvances, generatePayroll, createSingleAdvance, approveAdvance, markAdvanceBankFileGenerated, deleteAdvanceRecords, getAttendanceCycle, createAttendanceCycle, getMonthlyAttendance } = usePayroll();
+  const { employees, branches, attendance, advances, payrolls, settings, generateAdvances, generatePayroll, createSingleAdvance, regenerateAdvance, approveAdvance, sendAdvancesToFinance, markAdvanceBankFileGenerated, deleteAdvanceRecords, revertAdvances, getAttendanceCycle, createAttendanceCycle, getAdvanceAttendance } = usePayroll();
   const currentYearMonth = new Date().toISOString().slice(0, 7);
   const [selectedMonth, setSelectedMonth] = useState(currentYearMonth);
   const [selectedBranch, setSelectedBranch] = useState('ALL');
@@ -28,6 +29,8 @@ export default function AdvancePayment() {
   const [showApproveConfirm, setShowApproveConfirm] = useState(false);
   const [showBankUploadConfirm, setShowBankUploadConfirm] = useState(false);
   const [showBankUploadPreview, setShowBankUploadPreview] = useState(false);
+  const [showRevertAdvanceConfirm, setShowRevertAdvanceConfirm] = useState(false);
+  const [isReverting, setIsReverting] = useState(false);
   const [bankUploadRecords, setBankUploadRecords] = useState<any[]>([]);
   const [individualGenerateConfirm, setIndividualGenerateConfirm] = useState<string | null>(null);
   const [individualApproveConfirm, setIndividualApproveConfirm] = useState<string | null>(null);
@@ -35,6 +38,8 @@ export default function AdvancePayment() {
   const [historyFilterMonth, setHistoryFilterMonth] = useState('ALL');
   const [historyFilterEmployee, setHistoryFilterEmployee] = useState('ALL');
   const [historyFilterBranch, setHistoryFilterBranch] = useState('ALL');
+  const [historyFilterLocation, setHistoryFilterLocation] = useState('ALL');
+  const [historySearchTerm, setHistorySearchTerm] = useState('');
   const [needsRecalculation, setNeedsRecalculation] = useState(false);
   const [showNavigationWarning, setShowNavigationWarning] = useState(false);
   const [showRecalculatePreview, setShowRecalculatePreview] = useState(false);
@@ -103,20 +108,21 @@ export default function AdvancePayment() {
   const filteredEmployees = employees.filter(emp => {
     // Exclude archived employees
     if (emp.archivedDate) return false;
-    // Only show employees created in or before the selected month (compare year-month only)
-    if (emp.createdDate) {
-      const empYearMonth = emp.createdDate.substring(0, 7); // '2026-05'
-      if (empYearMonth > selectedMonth) return false; // Only exclude if created AFTER selected month
-    }
-
-    const matchesSearch = emp.fullName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      emp.employeeNo.includes(searchTerm);
+    const query = searchTerm.trim().toLowerCase();
+    const assignedBranch = branches.find(branch => branch.code === emp.branchCode);
+    const matchesSearch = [emp.fullName, emp.employeeNo, emp.branchCode, emp.branch, assignedBranch?.name]
+      .some(value => value?.toLowerCase().includes(query));
     const matchesBranch = selectedBranch === 'ALL' || emp.branchCode === selectedBranch;
     return matchesSearch && matchesBranch;
   });
 
   const getAttendance = (employeeId: string): Attendance => {
-    return getMonthlyAttendance(employeeId, selectedMonth);
+    return getAdvanceAttendance(employeeId, selectedMonth);
+  };
+
+  const formatHours = (value: number) => {
+    const rounded = Math.round((Number(value) || 0) * 100) / 100;
+    return rounded.toFixed(2).replace(/\.00$/, '');
   };
 
   const getAdvanceInfo = (employeeId: string) => {
@@ -126,7 +132,9 @@ export default function AdvancePayment() {
     let eligibility: 'Full' | 'Half' | 'None' = 'None';
     let amount = 0;
 
-    if (adv) {
+    // A Not Generated row is only a placeholder. Its eligibility and amount
+    // must remain live so attendance edits are reflected immediately.
+    if (adv && adv.status !== 'Not Generated') {
       eligibility = adv.eligibility;
       amount = adv.amount;
     } else {
@@ -183,6 +191,13 @@ export default function AdvancePayment() {
     }
   };
 
+  const selectedRegenerationOnly = selectedEmployees.size > 0 && Array.from(selectedEmployees).every(empId =>
+    getAdvanceInfo(empId).status === 'Regeneration Needed'
+  );
+  const hasLockedSelection = Array.from(selectedEmployees).some(empId =>
+    ['Sent to Finance', 'Paid', 'Bank File Generated'].includes(getAdvanceInfo(empId).status)
+  );
+
   const getFilteredHistoryRecords = () => {
     // Report every saved advance so history mirrors the live processing table.
     const allAdvances = advances.filter(a => a.status !== 'Not Generated');
@@ -194,19 +209,33 @@ export default function AdvancePayment() {
         if (!employee) return false;
         // CRITICAL: Exclude archived/deleted employees from history
         if (employee.archivedDate) return false;
+        const query = historySearchTerm.trim().toLowerCase();
+        const branch = branches.find(b => b.code === employee.branchCode);
+        const matchesSearch = !query || [
+          employee.fullName,
+          employee.employeeNo,
+          employee.branchCode,
+          employee.branch,
+          branch?.name,
+          branch?.location,
+          branch?.state,
+        ].some(value => value?.toLowerCase().includes(query));
         const matchesEmployee = historyFilterEmployee === 'ALL' || employee.fullName === historyFilterEmployee;
         const matchesBranch = historyFilterBranch === 'ALL' || employee.branchCode === historyFilterBranch;
-        return matchesMonth && matchesEmployee && matchesBranch;
+        const matchesLocation = historyFilterLocation === 'ALL' || branch?.location === historyFilterLocation || branch?.state === historyFilterLocation;
+        return matchesMonth && matchesEmployee && matchesBranch && matchesLocation && matchesSearch;
       })
       .map(adv => {
         const employee = employees.find(e => e.id === adv.employeeId);
         if (!employee) return null;
+        const branch = branches.find(b => b.code === employee.branchCode);
         return {
           month: adv.month,
           employeeNo: employee.employeeNo,
           employeeName: employee.fullName,
           icNumber: employee.icNumber || 'N/A',
           branch: employee.branchCode,
+          location: branch?.location || branch?.state || '-',
           bankName: employee.bankName,
           accountNumber: employee.accountNumber,
           eligibility: adv.eligibility,
@@ -231,7 +260,7 @@ export default function AdvancePayment() {
   // Reset history page when filters change
   useEffect(() => {
     setHistoryCurrentPage(1);
-  }, [historyFilterMonth, historyFilterEmployee, historyFilterBranch]);
+  }, [historyFilterMonth, historyFilterEmployee, historyFilterBranch, historyFilterLocation, historySearchTerm]);
 
   // Generate payroll only after approved advance state has been committed.
   useEffect(() => {
@@ -389,7 +418,7 @@ export default function AdvancePayment() {
 
     // Only check modified employees
     employeesToCheck.forEach(empId => {
-      const att = getMonthlyAttendance(empId, selectedMonth);
+      const att = getAdvanceAttendance(empId, selectedMonth);
 
       const employee = employees.find(e => e.id === empId);
       if (!employee || employee.archivedDate) return;
@@ -524,17 +553,63 @@ export default function AdvancePayment() {
     setShowGenerateConfirm(true);
   };
 
-  const confirmGenerate = () => {
-    const employeeIds = Array.from(selectedEmployees);
-
-    // Generate advance for each selected employee
-    employeeIds.forEach(empId => {
-      createSingleAdvance(empId, selectedMonth);
+  const confirmGenerate = async () => {
+    if (hasLockedSelection) {
+      toast.error('Advances sent to Finance or completed cannot be regenerated.');
+      return;
+    }
+    const employeeIds = Array.from(selectedEmployees).filter(empId => {
+      const status = getAdvanceInfo(empId).status;
+      return status === 'Not Generated' || status === 'Regeneration Needed';
     });
+    if (employeeIds.length === 0) {
+      toast.error('Select advances that are Not Generated or need regeneration.');
+      return;
+    }
 
-    toast.success(`Advance payment generated for ${employeeIds.length} employee(s).`);
+    // Regeneration updates the existing record; normal generation creates a new
+    // record. Never create a duplicate for a Regeneration Needed advance.
+    try {
+    for (const empId of employeeIds) {
+      if (getAdvanceInfo(empId).status === 'Regeneration Needed') {
+        await regenerateAdvance(empId, selectedMonth);
+      } else {
+        createSingleAdvance(empId, selectedMonth);
+      }
+    }
+
+    toast.success(`${selectedRegenerationOnly ? 'Advance payment regenerated' : 'Advance payment generated'} for ${employeeIds.length} employee(s).`);
     setShowGenerateConfirm(false);
     setSelectedEmployees(new Set());
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to regenerate advances.');
+    }
+  };
+
+  const handleRevertAdvances = async () => {
+    if (isReverting) return;
+    if (hasLockedSelection) {
+      toast.error('Advances sent to Finance or completed cannot be reverted.');
+      return;
+    }
+    const employeeIds = Array.from(selectedEmployees).filter(employeeId =>
+      advances.some(advance => advance.employeeId === employeeId && advance.month === selectedMonth)
+    );
+    if (employeeIds.length === 0) {
+      toast.error('Select employees with saved advances to revert.');
+      return;
+    }
+    setIsReverting(true);
+    try {
+      await revertAdvances(employeeIds, selectedMonth);
+      setSelectedEmployees(new Set());
+      setShowRevertAdvanceConfirm(false);
+      toast.success(`${employeeIds.length} advance(s) reverted to Not Generated. Attendance refreshed.`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to revert advance payments.');
+    } finally {
+      setIsReverting(false);
+    }
   };
 
   const handleApproveSelected = () => {
@@ -543,28 +618,16 @@ export default function AdvancePayment() {
       return;
     }
 
-    // Auto-generate if not already generated
+    // Approval must never generate records for unselected employees. Require
+    // every selected employee to have an existing Generated advance first.
     const needsGeneration = Array.from(selectedEmployees).some(empId => {
       const adv = advances.find(a => a.employeeId === empId && a.month === selectedMonth);
-      return !adv;
+      return !adv || adv.status !== 'Generated';
     });
 
     if (needsGeneration) {
-      // Auto-create attendance cycle if it doesn't exist
-      const cycle = getAttendanceCycle(selectedMonth, selectedBranch === 'ALL' ? undefined : selectedBranch);
-      if (!cycle) {
-        const targetBranch = selectedBranch === 'ALL' ? 'ALL' : selectedBranch;
-        createAttendanceCycle({
-          month: selectedMonth,
-          branch: targetBranch,
-          status: 'Draft',
-          generatedFor: selectedBranch === 'ALL' ? 'All Active Employees' : 'Selected Branch',
-          copiedFromPreviousMonth: false,
-          completedDate: null,
-        });
-        toast.success('Attendance cycle created automatically for ' + selectedMonth);
-      }
-      generateAdvances(selectedMonth);
+      toast.error('Only employees with Generated advance status can be approved. Generate the selected employees first.');
+      return;
     }
 
     setShowApprovePreview(true);
@@ -593,6 +656,20 @@ export default function AdvancePayment() {
     toast.success('Advance payment approved and payroll updated successfully.');
     setShowApproveConfirm(false);
     setSelectedEmployees(new Set());
+  };
+
+  const handleSendToFinance = () => {
+    const employeeIds = Array.from(selectedEmployees).filter(empId => {
+      const advance = advances.find(item => item.employeeId === empId && item.month === selectedMonth);
+      return advance?.status === 'Approved';
+    });
+    if (employeeIds.length === 0) {
+      toast.error('Select approved advances to send to Finance.');
+      return;
+    }
+    sendAdvancesToFinance(employeeIds, selectedMonth);
+    setSelectedEmployees(new Set());
+    toast.success(`${employeeIds.length} advance payment(s) sent to Finance.`);
   };
 
   const handleGenerateBankUpload = () => {
@@ -728,7 +805,7 @@ export default function AdvancePayment() {
           >
             <option value="ALL">All Branches</option>
             {branches.filter(b => b.status === 'Active').map(branch => (
-              <option key={branch.code} value={branch.code}>{branch.name}</option>
+              <option key={branch.code} value={branch.code}>{branch.code} - {branch.name}</option>
             ))}
           </select>
 
@@ -741,26 +818,28 @@ export default function AdvancePayment() {
             <option value="Not Generated">Not Generated</option>
             <option value="Generated">Generated</option>
             <option value="Approved">Approved for Payment</option>
+            <option value="Regeneration Needed">Regeneration Needed</option>
+            <option value="Sent to Finance">Sent to Finance</option>
             <option value="Paid">Paid</option>
             <option value="Bank File Generated">Bank File Generated</option>
           </select>
         </div>
 
         {/* Action Buttons Row */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-4 gap-3">
           <button
             onClick={handleGenerateSelected}
-            disabled={selectedEmployees.size === 0 || Array.from(selectedEmployees).some(empId => {
+            disabled={selectedEmployees.size === 0 || hasLockedSelection || Array.from(selectedEmployees).some(empId => {
               const info = getAdvanceInfo(empId);
-              return info.status === 'Generated' || info.status === 'Approved' || info.status === 'Paid';
+              return info.status === 'Generated' || info.status === 'Approved' || info.status === 'Paid' || info.status === 'Bank File Generated';
             })}
             className="px-3 py-2 rounded-lg text-sm font-medium transition-colors bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
             title={Array.from(selectedEmployees).some(empId => {
               const info = getAdvanceInfo(empId);
-              return info.status === 'Generated' || info.status === 'Approved' || info.status === 'Paid';
-            }) ? 'Cannot generate for employees with existing advance records' : ''}
+              return info.status === 'Generated' || info.status === 'Approved' || info.status === 'Paid' || info.status === 'Bank File Generated' || info.status === 'Sent to Finance';
+            }) ? 'Only Not Generated or Regeneration Needed advances can be generated' : ''}
           >
-            Generate Advances {selectedEmployees.size > 0 ? `(${selectedEmployees.size})` : ''}
+            {selectedRegenerationOnly ? 'Regenerate Advance' : 'Generate Advances'} {selectedEmployees.size > 0 ? `(${selectedEmployees.size})` : ''}
           </button>
           <button
             onClick={handleApproveSelected}
@@ -769,6 +848,21 @@ export default function AdvancePayment() {
             title={needsRecalculation ? 'Please recalculate before approving' : ''}
           >
             Approve Advance {selectedEmployees.size > 0 ? `(${selectedEmployees.size})` : ''}
+          </button>
+          <button
+            onClick={handleSendToFinance}
+            disabled={selectedEmployees.size === 0 || !Array.from(selectedEmployees).some(empId => advances.some(a => a.employeeId === empId && a.month === selectedMonth && a.status === 'Approved'))}
+            className="px-3 py-2 rounded-lg text-sm font-medium transition-colors bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <Send className="inline-block w-4 h-4 mr-1" /> Send to Finance
+          </button>
+          <button
+            onClick={() => setShowRevertAdvanceConfirm(true)}
+            disabled={isReverting || !advances.some(advance => advance.month === selectedMonth && selectedEmployees.has(advance.employeeId))}
+            className="px-3 py-2 rounded-lg text-sm font-medium transition-colors bg-red-600 text-white hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed"
+            title="Revert only selected employees' saved advances"
+          >
+            {isReverting ? 'Reverting...' : 'Revert Advance'}
           </button>
         </div>
       </div>
@@ -802,6 +896,14 @@ export default function AdvancePayment() {
         </div>
       </div>
 
+      <div className="px-6 py-2 bg-slate-50 border-b border-slate-200 text-xs text-slate-600 flex flex-wrap gap-x-5 gap-y-1">
+        <span><strong>Days</strong>: eligible attendance days</span>
+        <span><strong>OT</strong>: normal-day overtime hours</span>
+        <span><strong>RD</strong>: rest-day overtime hours</span>
+        <span><strong>PH</strong>: public-holiday overtime hours</span>
+        <span><strong>Unpaid</strong>: unpaid-leave days</span>
+      </div>
+
       {/* Advance Table */}
       <div className="bg-white rounded-lg shadow overflow-hidden">
         <div className="overflow-x-auto">
@@ -819,7 +921,7 @@ export default function AdvancePayment() {
                 </th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Employee</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Branch</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Attendance Summary</th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Attendance Summary (1-10th of the month)</th>
                 <th className="px-4 py-3 text-center text-xs font-medium text-slate-500 uppercase tracking-wider">Eligibility</th>
                 <th className="px-4 py-3 text-right text-xs font-medium text-slate-500 uppercase tracking-wider">Advance Amount</th>
                 <th className="px-4 py-3 text-center text-xs font-medium text-slate-500 uppercase tracking-wider">Status</th>
@@ -855,15 +957,15 @@ export default function AdvancePayment() {
                           Days {att.attendanceDays}
                         </span>
                         <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-700">
-                          OT {att.otHours}h
+                          OT {formatHours(att.otHours)}h
                         </span>
                         <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-700">
-                          RD {att.restDayHours}h
+                          RD {formatHours(att.restDayHours)}h
                         </span>
                         <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-700">
-                          PH {att.publicHolidayHours}h
+                          PH {formatHours(att.publicHolidayHours)}h
                         </span>
-                        <span className="inline-flex items-center px-2 py-0.5 rounded bg-red-100 text-red-700">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-700">
                           Unpaid {att.unpaidDays}
                         </span>
                       </div>
@@ -883,6 +985,8 @@ export default function AdvancePayment() {
                     <td className="px-4 py-3 text-center">
                       <span className={`text-xs font-medium ${
                         info.status === 'Bank File Generated' ? 'text-indigo-700' :
+                        info.status === 'Sent to Finance' ? 'text-emerald-700' :
+                        info.status === 'Regeneration Needed' ? 'text-orange-700' :
                         info.status === 'Paid' ? 'text-emerald-700' :
                         info.status === 'Approved' ? 'text-green-700' :
                         info.status === 'Generated' ? 'text-blue-700' :
@@ -928,7 +1032,23 @@ export default function AdvancePayment() {
                             >
                               <Eye className="w-4 h-4" />
                             </button>
-                            {info.status === 'Not Generated' ? (
+                            {info.status === 'Regeneration Needed' ? (
+                              <button
+                                onClick={async () => {
+                                  try {
+                                    await regenerateAdvance(employee.id, selectedMonth);
+                                    toast.success(`Advance regenerated for ${employee.fullName}`);
+                                  } catch (error) {
+                                    toast.error(error instanceof Error ? error.message : 'Unable to regenerate advance.');
+                                  }
+                                }}
+                                className="p-1 text-orange-600 hover:bg-orange-50 rounded"
+                                title="Regenerate Advance"
+                              >
+                                <RefreshCw className="w-4 h-4" />
+                              </button>
+                            ) : (
+                            info.status === 'Not Generated' ? (
                               <button
                                 onClick={() => setIndividualGenerateConfirm(employee.id)}
                                 className="p-1 text-blue-600 hover:bg-blue-50 rounded"
@@ -946,6 +1066,7 @@ export default function AdvancePayment() {
                               >
                                 <CheckCircle className={`w-4 h-4 ${info.status !== 'Generated' || needsRecalculation ? 'opacity-30' : ''}`} />
                               </button>
+                            )
                             )}
                           </>
                         )}
@@ -1028,7 +1149,15 @@ export default function AdvancePayment() {
           </div>
         </div>
         <div className="p-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4">
+            <input
+              type="search"
+              value={historySearchTerm}
+              onChange={(e) => setHistorySearchTerm(e.target.value)}
+              placeholder="Search"
+              aria-label="Search advance payment history"
+              className="px-3 py-2 border border-slate-300 rounded-lg text-xs"
+            />
             <MonthPicker
               value={historyFilterMonth}
               onChange={setHistoryFilterMonth}
@@ -1052,8 +1181,12 @@ export default function AdvancePayment() {
             >
               <option value="ALL">All Branches</option>
               {branches.filter(b => b.status === 'Active').map(branch => (
-                <option key={branch.code} value={branch.code}>{branch.code}</option>
+                <option key={branch.code} value={branch.code}>{branch.code} - {branch.name}</option>
               ))}
+            </select>
+            <select value={historyFilterLocation} onChange={(e) => setHistoryFilterLocation(e.target.value)} className="px-3 py-2 border border-slate-300 rounded-lg text-xs">
+              <option value="ALL">All Locations</option>
+              {Array.from(new Set(branches.filter(b => b.status === 'Active').flatMap(b => [b.location, b.state].filter(Boolean)))).map(location => <option key={location} value={location}>{location}</option>)}
             </select>
           </div>
           <div className="overflow-x-auto">
@@ -1065,6 +1198,7 @@ export default function AdvancePayment() {
                   <th className="px-2 py-2 text-left font-semibold text-slate-700">Employee Name</th>
                   <th className="px-2 py-2 text-left font-semibold text-slate-700">IC Number</th>
                   <th className="px-2 py-2 text-left font-semibold text-slate-700">Branch</th>
+                  <th className="px-2 py-2 text-left font-semibold text-slate-700">Location</th>
                   <th className="px-2 py-2 text-left font-semibold text-slate-700">Bank Name</th>
                   <th className="px-2 py-2 text-left font-semibold text-slate-700">Account Number</th>
                   <th className="px-2 py-2 text-center font-semibold text-slate-700">Eligibility</th>
@@ -1083,6 +1217,7 @@ export default function AdvancePayment() {
                     <td className="px-2 py-2 text-slate-900">{record.employeeName}</td>
                     <td className="px-2 py-2 text-slate-700">{record.icNumber}</td>
                     <td className="px-2 py-2 text-slate-700">{record.branch}</td>
+                    <td className="px-2 py-2 text-slate-700">{record.location}</td>
                     <td className="px-2 py-2 text-slate-700">{record.bankName}</td>
                     <td className="px-2 py-2 text-slate-700">{record.accountNumber}</td>
                     <td className="px-2 py-2 text-center">
@@ -1157,7 +1292,7 @@ export default function AdvancePayment() {
           <div className="bg-white rounded-lg p-3 border border-blue-100">
             <p className="text-xs text-blue-700 font-medium mb-1">Eligibility Criteria</p>
             <p className="text-sm text-blue-900">
-              <strong>Full Advance (RM {settings.fullAdvance.toFixed(2)}):</strong> {settings.minFullAdvanceDays}-10 days<br />
+              <strong>Full Advance (RM {settings.fullAdvance.toFixed(2)}):</strong> {settings.minFullAdvanceDays}-{settings.advanceCalculationEndDate} days<br />
               <strong>Half Advance (RM {settings.halfAdvance.toFixed(2)}):</strong> {settings.minHalfAdvanceDays}-{settings.minFullAdvanceDays - 1} days<br />
               <strong>No Advance:</strong> 0-{settings.minHalfAdvanceDays - 1} days
             </p>
@@ -1235,14 +1370,25 @@ export default function AdvancePayment() {
         />
       )}
 
+      {showRevertAdvanceConfirm && (
+        <ConfirmDialog
+          title="Revert Selected Advances"
+          message={`Revert the selected employees' saved advances for ${selectedMonth} to Not Generated? Other employees' advances will not be changed.`}
+          warningBox="Selected advance records will be removed from the database. Attendance will be reloaded, not deleted, and eligibility will be calculated again."
+          onConfirm={handleRevertAdvances}
+          onCancel={() => { if (!isReverting) setShowRevertAdvanceConfirm(false); }}
+          confirmText={isReverting ? 'Reverting...' : 'Yes, Revert Advance'}
+          cancelText="Cancel"
+          confirmStyle="danger"
+        />
+      )}
+
       {viewingAdvance && (
         <PDFViewer
           title="Advance Payment Slip"
           onClose={() => setViewingAdvance(null)}
-          onDownload={() => {
-            toast.success('Selected records exported successfully.');
-            setViewingAdvance(null);
-          }}
+          onPrint={() => printAdvanceSlipPdf(createAdvanceSlipPdf(viewingAdvance.employee, viewingAdvance.advance, viewingAdvance.attendance, settings))}
+          onDownload={() => createAdvanceSlipPdf(viewingAdvance.employee, viewingAdvance.advance, viewingAdvance.attendance, settings).save(`Advance_${viewingAdvance.employee.employeeNo}_${viewingAdvance.advance.month}.pdf`)}
         >
           <AdvanceSlipPreview
             employee={viewingAdvance.employee}

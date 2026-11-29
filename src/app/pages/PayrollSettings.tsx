@@ -9,9 +9,10 @@ import * as XLSX from 'xlsx';
 pdfjsLib.GlobalWorkerOptions.workerSrc = `//cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js`;
 
 export default function PayrollSettings() {
-  const { settings, updateSettings } = usePayroll();
+  const { settings, advances, updateSettings } = usePayroll();
   const [formData, setFormData] = useState(settings);
   const [saveConfirm, setSaveConfirm] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [hasChanges, setHasChanges] = useState(false);
   const [viewingTable, setViewingTable] = useState<'socso' | 'eis' | 'skbbk' | null>(null);
   const [totalGrossDrafts, setTotalGrossDrafts] = useState<Record<string, string>>({});
@@ -118,7 +119,7 @@ export default function PayrollSettings() {
         const updatedDataString = JSON.stringify(parsedData);
         
         // Auto-save the table to database
-        updateSettings({
+        await updateSettings({
           [`${type}TableData`]: updatedDataString,
           statutoryTableUploaded: true
         });
@@ -159,15 +160,20 @@ export default function PayrollSettings() {
       return 0;
     };
 
+    const getPreviewDays = (row: any) => row.previewDays != null && Number.isFinite(Number(row.previewDays))
+      ? Math.min(31, Math.max(0, Math.floor(Number(row.previewDays))))
+      : getDefaultDays(row.dayType);
+
     const handleEstimatedGoalChange = (index: number, total: number, previewDays: number) => {
       const row = parsedData[index];
       const base = previewDays * Number(row.hourlyRate || 0) * Number(row.hours || 0);
+      if (base <= 0 || !Number.isFinite(total)) return;
       const newMultiplier = base > 0 && Number.isFinite(total) ? total / base : 0;
       handleTableChange(index, 'multiplier', parseFloat(newMultiplier.toFixed(4)));
     };
 
     const getTotalEstimatedGross = (rows: any[]) => rows.reduce((sum, row) => {
-      const days = getDefaultDays(row.dayType);
+      const days = getPreviewDays(row);
       return sum + (days * Number(row.hourlyRate || 0) * Number(row.multiplier || 0) * Number(row.hours || 0));
     }, 0);
 
@@ -178,14 +184,14 @@ export default function PayrollSettings() {
       if (normalOtIndex < 0) return;
 
       const normalOtRow = parsedData[normalOtIndex];
-      const normalOtBase = getDefaultDays(normalOtRow.dayType) *
+      const normalOtBase = getPreviewDays(normalOtRow) *
         Number(normalOtRow.hourlyRate || 0) *
         Number(normalOtRow.hours || 0);
       if (normalOtBase <= 0) return;
 
       const totalWithoutNormalOt = parsedData.reduce((sum, row, index) => {
         if (index === normalOtIndex) return sum;
-        const days = getDefaultDays(row.dayType);
+        const days = getPreviewDays(row);
         return sum + (days * Number(row.hourlyRate || 0) * Number(row.multiplier || 0) * Number(row.hours || 0));
       }, 0);
 
@@ -207,13 +213,14 @@ export default function PayrollSettings() {
                 <th className="px-4 py-3 font-medium">Hourly Payment Rate</th>
                 <th className="px-4 py-3 font-medium">Multiplier</th>
                 <th className="px-4 py-3 font-medium">Hours</th>
-                <th className="px-4 py-3 font-medium border-l border-slate-200 bg-blue-50/50 text-blue-800">Days (Preview)</th>
-                <th className="px-4 py-3 font-medium bg-blue-50/50 text-blue-800">Total Estimated Goal (RM)</th>
+                <th className="px-4 py-3 font-medium border-l border-slate-200 bg-blue-50/50 text-blue-800">Days</th>
+                <th className="px-4 py-3 font-medium bg-blue-50/50 text-blue-800">Total (RM)</th>
               </tr>
             </thead>
             <tbody>
               {parsedData.map((row, index) => {
-                const previewDays = getDefaultDays(row.dayType);
+                if (title === '8+4 Setup' && ['Rest Day', 'Rest Day OT', 'Public Holiday', 'Public Holiday OT'].includes(row.dayType)) return null;
+                const previewDays = getPreviewDays(row);
                 const estimatedGross = previewDays * (row.hourlyRate || 0) * (row.multiplier || 0) * (row.hours || 0);
 
                 return (
@@ -229,12 +236,25 @@ export default function PayrollSettings() {
                       <input type="number" step="0.01" value={row.hours} onChange={(e) => handleTableChange(index, 'hours', parseFloat(e.target.value))} className="w-full px-2 py-1 border rounded focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white" />
                     </td>
                     <td className="px-4 py-2 border-l border-slate-200 bg-blue-50/30 text-center font-medium text-slate-700">
-                      {previewDays}
+                      <input
+                        type="number"
+                        min="0"
+                        max="31"
+                        step="1"
+                        value={previewDays}
+                        aria-label={`${title} ${row.dayType} preview days`}
+                        onChange={e => {
+                          const value = Number(e.target.value);
+                          if (Number.isFinite(value)) handleTableChange(index, 'previewDays', Math.min(31, Math.max(0, Math.floor(value))));
+                        }}
+                        className="w-20 px-2 py-1 border rounded bg-white text-center focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
                     </td>
                     <td className="px-4 py-2 bg-blue-50/30">
                       <input
                         type="number"
                         step="0.01"
+                        disabled={previewDays === 0 || Number(row.hours) === 0 || Number(row.hourlyRate) === 0}
                         value={Number.isFinite(estimatedGross) ? estimatedGross.toFixed(2) : '0.00'}
                         onChange={(e) => handleEstimatedGoalChange(index, parseFloat(e.target.value), previewDays)}
                         className="w-full px-2 py-1 border rounded focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white text-right font-mono text-blue-900 font-semibold"
@@ -246,7 +266,7 @@ export default function PayrollSettings() {
             </tbody>
             <tfoot className="bg-blue-50/50 border-t border-slate-200 font-semibold text-blue-900">
               <tr>
-                <td colSpan={5} className="px-4 py-3 text-right">Total Estimated Gross (RM):</td>
+                <td colSpan={5} className="px-4 py-3 text-right">Estimated Total</td>
                 <td className="px-4 py-3">
                   <input
                     type="text"
@@ -282,14 +302,35 @@ export default function PayrollSettings() {
   };
 
   const handleSave = () => {
+    if (![formData.halfAdvance, formData.fullAdvance].every(value => Number.isFinite(value) && value >= 0)) {
+      toast.error('Half and Full Advance amounts must be valid, non-negative numbers.');
+      return;
+    }
     setSaveConfirm(true);
   };
 
-  const confirmSave = () => {
-    updateSettings(formData);
-    setHasChanges(false);
-    toast.success('Payroll settings saved successfully');
-    setSaveConfirm(false);
+  const halfAdvanceChanged = Number(formData.halfAdvance) !== Number(settings.halfAdvance);
+  const fullAdvanceChanged = Number(formData.fullAdvance) !== Number(settings.fullAdvance);
+  const advancePolicyChanged = ['halfAdvance', 'fullAdvance', 'minHalfAdvanceDays', 'minFullAdvanceDays', 'advanceCalculationStartDate', 'advanceCalculationEndDate', 'advancePaymentDate']
+    .some(field => Number(formData[field as keyof typeof formData]) !== Number(settings[field as keyof typeof settings]));
+  const advanceAmountChanged = advancePolicyChanged;
+  const affectedAdvanceCount = advances.filter(advance => advance.status !== 'Not Generated' && advancePolicyChanged).length;
+
+  const confirmSave = async () => {
+    if (isSaving) return;
+    setIsSaving(true);
+    try {
+      await updateSettings(formData);
+      setHasChanges(false);
+      toast.success(affectedAdvanceCount > 0
+        ? `Settings saved. ${affectedAdvanceCount} advance(s) require regeneration.`
+        : 'Payroll settings saved successfully');
+      setSaveConfirm(false);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to save settings.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleReset = () => {
@@ -326,13 +367,18 @@ export default function PayrollSettings() {
       </div>
 
       {/* Salary Settings */}
+      <div role="note" className="flex items-start gap-3 border-l-4 border-blue-600 bg-blue-50 px-4 py-3 text-sm text-blue-900">
+        <Info aria-hidden="true" className="h-5 w-5 shrink-0 mt-0.5" />
+        <p>Company policy values, including advance payment amounts and eligibility, overtime rates, leave entitlements, and payment dates, can be edited here. Saved changes affect the system's calculations. Where required, regenerate affected advances or payroll records to apply the updated values.</p>
+      </div>
+
       <div className="bg-white rounded-lg shadow">
         <div className="p-6 border-b border-slate-200">
           <h3 className="font-semibold text-slate-900">Salary Configuration</h3>
         </div>
         <div className="p-6">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div>
+            {/* <div>
               <label className="block text-sm font-medium text-slate-700 mb-2">
                 Basic Salary (RM)
               </label>
@@ -343,7 +389,7 @@ export default function PayrollSettings() {
                 step="0.01"
                 className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
-            </div>
+            </div> */}
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-2">
                 Salary Payment Date (Day of Month)
@@ -438,8 +484,10 @@ export default function PayrollSettings() {
               <input
                 type="number"
                 value={formData.advanceCalculationStartDate}
-                readOnly
-                className="w-full px-4 py-2 border border-slate-300 rounded-lg bg-slate-50"
+                onChange={(e) => handleChange('advanceCalculationStartDate', parseInt(e.target.value) || 1)}
+                min="1"
+                max="31"
+                className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
             <div>
@@ -449,8 +497,10 @@ export default function PayrollSettings() {
               <input
                 type="number"
                 value={formData.advanceCalculationEndDate}
-                readOnly
-                className="w-full px-4 py-2 border border-slate-300 rounded-lg bg-slate-50"
+                onChange={(e) => handleChange('advanceCalculationEndDate', parseInt(e.target.value) || 10)}
+                min="1"
+                max="31"
+                className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
             <div>
@@ -634,7 +684,7 @@ export default function PayrollSettings() {
               <div>
                 <p className="font-medium">Gross Earnings (Pendapatan):</p>
                 <p className="font-mono text-xs bg-blue-100 px-2 py-1 rounded mt-1 break-words">
-                  Basic Salary + OT Pay + Rest Day Pay + Public Holiday Pay + OT Replacement + Reimbursements + Manual Adjustments
+                  Basic Salary + Monthly Allowance + OT Pay + Rest Day Pay + Public Holiday Pay + OT Replacement + Reimbursements + Manual Adjustments
                 </p>
                 <p className="text-xs text-blue-700 mt-1">
                   Reimbursements include standard allowances.
@@ -662,14 +712,17 @@ export default function PayrollSettings() {
                 <p className="font-medium">Advance Payment Eligibility:</p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-1">
                   <div className="bg-green-100 px-2 py-1 rounded text-center">
-                    <p className="text-xs font-semibold text-green-800">{formData.minFullAdvanceDays}-10 days</p>
+                    <p className="text-xs font-semibold text-green-800">Full Advance</p>
+                    <p className="text-xs font-semibold text-green-800">{formData.minFullAdvanceDays}-{formData.advanceCalculationEndDate} days</p>
                     <p className="text-xs text-green-700">RM{formData.fullAdvance}</p>
                   </div>
                   <div className="bg-orange-100 px-2 py-1 rounded text-center">
+                    <p className="text-xs font-semibold text-orange-800">Half Advance</p>
                     <p className="text-xs font-semibold text-orange-800">{formData.minHalfAdvanceDays}-{formData.minFullAdvanceDays - 1} days</p>
                     <p className="text-xs text-orange-700">RM{formData.halfAdvance}</p>
                   </div>
                   <div className="bg-red-100 px-2 py-1 rounded text-center">
+                    <p className="text-xs font-semibold text-red-800">No Advance</p>
                     <p className="text-xs font-semibold text-red-800">0-{formData.minHalfAdvanceDays - 1} days</p>
                     <p className="text-xs text-red-700">RM0</p>
                   </div>
@@ -682,12 +735,18 @@ export default function PayrollSettings() {
 
       {saveConfirm && (
         <ConfirmDialog
-        isOpen={saveConfirm}
-        title="Save Settings"
-        message="Are you sure you want to save these payroll settings? This will affect future payroll calculations."
+        title={advanceAmountChanged ? 'Advance payment affected' : 'Save Settings'}
+        message={advanceAmountChanged
+          ? 'Changing advance amounts will mark affected saved advances as Regeneration Needed. Continue?'
+          : 'Are you sure you want to save these payroll settings? This will affect future payroll calculations.'}
+        warningBox={advanceAmountChanged ? [
+          halfAdvanceChanged ? `Half Advance: RM ${Number(settings.halfAdvance).toFixed(2)} to RM ${Number(formData.halfAdvance).toFixed(2)}.` : '',
+          fullAdvanceChanged ? `Full Advance: RM ${Number(settings.fullAdvance).toFixed(2)} to RM ${Number(formData.fullAdvance).toFixed(2)}.` : '',
+          `${affectedAdvanceCount} saved advance(s) affected. Regenerate them to apply the new amounts.`,
+        ].filter(Boolean).join(' ') : undefined}
         onConfirm={confirmSave}
-        onCancel={() => setSaveConfirm(false)}
-        confirmText="Save Settings"
+        onCancel={() => { if (!isSaving) setSaveConfirm(false); }}
+        confirmText={isSaving ? 'Saving...' : advanceAmountChanged ? 'Confirm & Save' : 'Save Settings'}
         confirmStyle="warning"
       />
       )}

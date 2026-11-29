@@ -25,6 +25,8 @@ export default function Reporting() {
     const totalNet = branchPayrolls.reduce((sum, p) => sum + p.netSalary, 0);
     const totalOT = branchPayrolls.reduce((sum, p) => sum + p.otPay, 0);
     const totalEmployerEPF = branchPayrolls.reduce((sum, p) => sum + p.epfEmployer, 0);
+    const totalEmployerSOCSO = branchPayrolls.reduce((sum, p) => sum + (p.socsoEmployer || 0), 0);
+    const totalEmployerEIS = branchPayrolls.reduce((sum, p) => sum + (p.sipEmployer || 0), 0);
     
     return {
       branchName: branch.name,
@@ -34,6 +36,8 @@ export default function Reporting() {
       totalNet,
       totalOT,
       totalEmployerEPF,
+      totalEmployerSOCSO,
+      totalEmployerEIS,
     };
   }).filter(data => data.headcount > 0);
 
@@ -59,6 +63,7 @@ export default function Reporting() {
       employeeNo: emp?.employeeNo || '-',
       branchCode: emp?.branchCode || '-',
       basicSalary: p.basicSalary,
+      monthlyAllowance: p.monthlyAllowance || 0,
       otPay: p.otPay,
       reimbursements: (p.reimbursements || []).reduce((sum, r) => sum + r.amount, 0),
       grossEarnings: p.grossEarnings,
@@ -71,7 +76,7 @@ export default function Reporting() {
   });
 
   const handleExportPDF = () => {
-    const doc = new jsPDF();
+    const doc = new jsPDF({ orientation: activeTab === 'management' ? 'landscape' : 'portrait' });
     doc.setFontSize(16);
     doc.text(`Payroll Report - ${formatMonthDisplay(selectedMonth)}`, 14, 20);
     
@@ -86,12 +91,14 @@ export default function Reporting() {
         d.totalGross.toFixed(2),
         d.totalOT.toFixed(2),
         d.totalEmployerEPF.toFixed(2),
+        d.totalEmployerSOCSO.toFixed(2),
+        d.totalEmployerEIS.toFixed(2),
         d.totalNet.toFixed(2)
       ]);
       
       autoTable(doc, {
         startY: y + 5,
-        head: [['Branch', 'Headcount', 'Gross (RM)', 'OT (RM)', 'Employer EPF', 'Net Pay (RM)']],
+        head: [['Branch', 'Headcount', 'Gross (RM)', 'OT (RM)', 'Employer EPF', 'Employer SOCSO', 'Employer EIS', 'Net Pay (RM)']],
         body: tableData,
       });
     } else if (activeTab === 'anomaly') {
@@ -228,12 +235,14 @@ export default function Reporting() {
                   <th className="px-6 py-4 text-right">Gross Pay (RM)</th>
                   <th className="px-6 py-4 text-right">OT Spend (RM)</th>
                   <th className="px-6 py-4 text-right">Employer EPF (RM)</th>
+                  <th className="px-6 py-4 text-right">Employer SOCSO (RM)</th>
+                  <th className="px-6 py-4 text-right">Employer EIS (RM)</th>
                   <th className="px-6 py-4 text-right">Net Pay (RM)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {managementData.length === 0 ? (
-                  <tr><td colSpan={6} className="px-6 py-12 text-center text-slate-500">No payroll data for this month.</td></tr>
+                  <tr><td colSpan={8} className="px-6 py-12 text-center text-slate-500">No payroll data for this month.</td></tr>
                 ) : (
                   managementData.map(d => (
                     <tr key={d.branchCode} className="hover:bg-slate-50">
@@ -242,6 +251,8 @@ export default function Reporting() {
                       <td className="px-6 py-4 text-right">{d.totalGross.toFixed(2)}</td>
                       <td className="px-6 py-4 text-right">{d.totalOT.toFixed(2)}</td>
                       <td className="px-6 py-4 text-right">{d.totalEmployerEPF.toFixed(2)}</td>
+                      <td className="px-6 py-4 text-right">{d.totalEmployerSOCSO.toFixed(2)}</td>
+                      <td className="px-6 py-4 text-right">{d.totalEmployerEIS.toFixed(2)}</td>
                       <td className="px-6 py-4 text-right font-bold text-slate-900">{d.totalNet.toFixed(2)}</td>
                     </tr>
                   ))
@@ -253,6 +264,8 @@ export default function Reporting() {
                     <td className="px-6 py-4 text-right">{managementData.reduce((sum, d) => sum + d.totalGross, 0).toFixed(2)}</td>
                     <td className="px-6 py-4 text-right">{managementData.reduce((sum, d) => sum + d.totalOT, 0).toFixed(2)}</td>
                     <td className="px-6 py-4 text-right">{managementData.reduce((sum, d) => sum + d.totalEmployerEPF, 0).toFixed(2)}</td>
+                    <td className="px-6 py-4 text-right">{managementData.reduce((sum, d) => sum + d.totalEmployerSOCSO, 0).toFixed(2)}</td>
+                    <td className="px-6 py-4 text-right">{managementData.reduce((sum, d) => sum + d.totalEmployerEIS, 0).toFixed(2)}</td>
                     <td className="px-6 py-4 text-right">{managementData.reduce((sum, d) => sum + d.totalNet, 0).toFixed(2)}</td>
                   </tr>
                 )}

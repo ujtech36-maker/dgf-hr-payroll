@@ -5,7 +5,7 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContaine
 import { useNavigate } from 'react-router-dom';
 
 export default function Dashboard() {
-  const { employees, branches, advances, payrolls, attendance } = usePayroll();
+  const { employees, branches, advances, payrolls, attendance, isLoading } = usePayroll();
   const navigate = useNavigate();
   const [now, setNow] = useState(() => new Date());
 
@@ -79,6 +79,10 @@ export default function Dashboard() {
     if (employees.length) activities.push({ action: `${employees.length} employee record(s) loaded from the database`, time: `Checked ${formatDateTime}`, type: 'employee', user: 'Employee Records' });
     return activities;
   }, [advances, attendance, employees.length, formatDateTime, latestDataMonth, payrolls]);
+
+  if (isLoading) {
+    return <div className="min-h-[60vh] flex items-center justify-center text-slate-500">Loading live database data...</div>;
+  }
 
   const stats = [
     {

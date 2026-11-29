@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS branches (
 CREATE TABLE IF NOT EXISTS employees (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   employee_no VARCHAR(50) UNIQUE NOT NULL,
+  date_of_join DATE,
+  inactive_date DATE,
+  monthly_allowance DECIMAL(10,2) NOT NULL DEFAULT 0 CHECK (monthly_allowance >= 0),
   full_name VARCHAR(255) NOT NULL,
   ic_number VARCHAR(50),
   position VARCHAR(100) DEFAULT 'Static Guard',
@@ -89,7 +92,7 @@ CREATE TABLE IF NOT EXISTS advance_payments (
   attendance_range VARCHAR(100),
   eligibility VARCHAR(20) CHECK (eligibility IN ('Full', 'Half', 'None')),
   amount DECIMAL(10,2) DEFAULT 0,
-  status VARCHAR(50) DEFAULT 'Not Generated' CHECK (status IN ('Not Generated', 'Generated', 'Approved', 'Paid', 'Bank File Generated')),
+  status VARCHAR(50) DEFAULT 'Not Generated' CHECK (status IN ('Not Generated', 'Generated', 'Approved', 'Paid', 'Bank File Generated', 'Regeneration Needed', 'Sent to Finance')),
   payment_date DATE,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
@@ -104,6 +107,7 @@ CREATE TABLE IF NOT EXISTS payroll_records (
   employee_id UUID NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
   month VARCHAR(7) NOT NULL, -- Format: YYYY-MM
   basic_salary DECIMAL(10,2) DEFAULT 0,
+  monthly_allowance DECIMAL(10,2) NOT NULL DEFAULT 0 CHECK (monthly_allowance >= 0),
   ot_pay DECIMAL(10,2) DEFAULT 0,
   rest_day_pay DECIMAL(10,2) DEFAULT 0,
   public_holiday_pay DECIMAL(10,2) DEFAULT 0,

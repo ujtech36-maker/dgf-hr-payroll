@@ -6,9 +6,10 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import EmployeeForm from '../components/EmployeeForm';
 import EmployeeDetailModal from '../components/EmployeeDetailModal';
 import * as XLSX from 'xlsx';
+import { formatEmployeeStatus } from '../utils/employeeStatus';
 
 export default function EmployeeManagement() {
-  const { employees, branches, projects, addEmployee, updateEmployee, deleteEmployee, archiveEmployee, addBranch, updateBranch, deleteBranch } = usePayroll();
+  const { employees, branches, projects, addEmployee, addEmployees, replaceImportedEmployee, updateEmployee, deleteEmployee, archiveEmployee, addBranch, updateBranch, deleteBranch } = usePayroll();
   const [searchTerm, setSearchTerm] = useState('');
   const [filterBranch, setFilterBranch] = useState('ALL');
   const [filterStatus, setFilterStatus] = useState('ALL');
@@ -25,6 +26,13 @@ export default function EmployeeManagement() {
   const [bulkDeactivateConfirm, setBulkDeactivateConfirm] = useState(false);
   const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
+  const [importBranchCode, setImportBranchCode] = useState('');
+  const [duplicateImport, setDuplicateImport] = useState<{
+    existing: Employee;
+    incoming: Employee;
+    resolve: (replace: boolean) => void;
+  } | null>(null);
+  const [isImporting, setIsImporting] = useState(false);
   const [showAssignBranchModal, setShowAssignBranchModal] = useState(false);
   const [selectedBranchForAssign, setSelectedBranchForAssign] = useState('PPU-SA');
   const [showAddBranchModal, setShowAddBranchModal] = useState(false);
@@ -344,9 +352,10 @@ export default function EmployeeManagement() {
               <div><span class="label">Branch:</span><span class="value">${employee.branchCode}</span></div>
               <div><span class="label">Position:</span><span class="value">${employee.position || 'Security Guard'}</span></div>
               <div><span class="label">Basic Salary:</span><span class="value">RM ${employee.basicSalary?.toFixed(2)}</span></div>
+              <div><span class="label">Monthly Allowance:</span><span class="value">RM ${Number(employee.monthlyAllowance || 0).toFixed(2)}</span></div>
               <div><span class="label">Bank:</span><span class="value">${employee.bankName}</span></div>
               <div><span class="label">Account No:</span><span class="value">${employee.accountNumber}</span></div>
-              <div><span class="label">Status:</span><span class="value">${employee.status}</span></div>
+              <div><span class="label">Status:</span><span class="value">${formatEmployeeStatus(employee)}</span></div>
             </div>
             <button onclick="window.print()" style="padding: 10px 20px; background: #1e40af; color: white; border: none; border-radius: 5px; cursor: pointer;">Print</button>
             <button onclick="window.close()" style="padding: 10px 20px; background: #6b7280; color: white; border: none; border-radius: 5px; cursor: pointer; margin-left: 10px;">Close</button>
@@ -400,14 +409,21 @@ export default function EmployeeManagement() {
   };
 
   const handleBulkImport = () => {
+    if (!importBranchCode) {
+      setImportBranchCode(branches.find(branch => branch.status === 'Active')?.code || branches[0]?.code || '');
+    }
     setShowImportModal(true);
   };
 
   const downloadSampleTemplate = () => {
-    const headers = ['Full Name', 'IC/Passport Number', 'Position', 'Nationality', 'Date of Join', 'Gender', 'Branch Code', 'Branch', 'Bank', 'Account Number', 'Telephone No.', 'Address', 'Basic Salary', 'EPF Number', 'PERKESO Number', 'Shift', 'OT', 'Offday', 'Employment Status'];
-    const sample = ['Sample Employee', '900101-01-1234', 'Static Guard', 'Malaysian', '2026-10-01', 'Male', 'PPU-SA', 'PPU IKS Simpang Ampat', 'MBB', '1234567890', '012-3456789', 'Sample address', 1700, 'EP123456', 'SO123456', '07:00-15:00', '15:00-19:00', 'Sunday', 'Active'];
-    const sheet = XLSX.utils.aoa_to_sheet([headers, sample]);
-    sheet['!cols'] = headers.map((header, index) => ({ wch: index === 1 || index === 5 ? 25 : 18 }));
+    const site = branches.find(branch => branch.code === importBranchCode)
+      || branches.find(branch => branch.status === 'Active');
+    const headers = ['BIL', 'FULL NAME', 'DESIGNATION', 'IC/PASSPORT NO', 'NATIONALITY', 'DATE OF JOIN', 'GENDER', 'BANK', 'ACCOUNT NUMBER', 'TELEPHONE NO.', 'ADDRESS', 'BASIC SALARY', 'EPF NO', 'PERKESO', 'SHIFT', 'OT', 'OFFDAY', 'MONTHLY ALLOWANCE', 'EMPLOYMENT STATUS'];
+    const sample = [1, 'Sample Employee', 'STATIC GUARD', '900101-01-1234', 'MALAYSIAN', '2026-10-01', 'MALE', 'MBB', '001234567890', '012-3456789', 'Sample address', 1700, 'EP123456', 'SO123456', '07:00-15:00', '15:00-19:00', 'Sunday', 0, 'Active'];
+    const sheet = XLSX.utils.aoa_to_sheet([[`SITE : ${site?.name || 'New Site'}`], ['STAFF DETAILS'], headers, sample]);
+    sheet['!cols'] = headers.map(header => ({ wch: header === 'FULL NAME' || header === 'ADDRESS' ? 35 : 22 }));
+    sheet['L4'].z = '#,##0.00';
+    ['D4', 'I4', 'J4', 'M4', 'N4'].forEach(address => { sheet[address].z = '@'; });
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, sheet, 'Employees');
     XLSX.writeFile(workbook, 'employee-import-template.xlsx');
@@ -417,47 +433,236 @@ export default function EmployeeManagement() {
     const file = event.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = (e) => {
+    reader.onload = async (e) => {
+      setIsImporting(true);
       try {
         const workbook = XLSX.read(e.target?.result, { type: 'array', cellText: true, cellDates: false });
         const rows = XLSX.utils.sheet_to_json<string[]>(workbook.Sheets[workbook.SheetNames[0]], { header: 1, defval: '' });
-        const requiredHeaders = ['Full Name', 'IC/Passport Number', 'Position', 'Nationality', 'Date of Join', 'Gender', 'Branch Code', 'Branch', 'Bank', 'Account Number', 'Telephone No.', 'Address', 'Basic Salary', 'EPF Number', 'PERKESO Number', 'Shift', 'OT', 'Offday', 'Employment Status'];
-        const headers = (rows[0] || []).map(value => String(value).trim());
-        if (requiredHeaders.some((header, index) => headers[index] !== header)) {
+        const normalizeHeader = (value: unknown) => String(value).trim().toUpperCase().replace(/\s+/g, ' ');
+        const legacyHeaderIndex = rows.findIndex(row => row.map(normalizeHeader).includes('FULL NAME') && row.map(normalizeHeader).includes('DESIGNATION'));
+        const legacyFormat = legacyHeaderIndex >= 0;
+        const headers = (rows[legacyFormat ? legacyHeaderIndex : 0] || []).map(normalizeHeader);
+        const legacyValue = (values: string[], ...names: string[]) => {
+          const index = headers.findIndex(header => names.includes(header));
+          return index >= 0 ? values[index] || '' : '';
+        };
+        const requiredHeaders = ['FULL NAME', 'IC/PASSPORT NUMBER', 'POSITION', 'NATIONALITY', 'DATE OF JOIN', 'GENDER', 'BRANCH CODE', 'BRANCH', 'BANK', 'ACCOUNT NUMBER', 'TELEPHONE NO.', 'ADDRESS', 'BASIC SALARY', 'EPF NUMBER', 'PERKESO NUMBER', 'SHIFT', 'OT', 'OFFDAY', 'EMPLOYMENT STATUS'];
+        if (!legacyFormat && requiredHeaders.filter(header => !['BRANCH CODE', 'BRANCH', 'DATE OF JOIN'].includes(header)).some(header => !headers.includes(header))) {
           toast.error(`Invalid template. Expected columns: ${requiredHeaders.join(', ')}`);
           return;
         }
+        const selectedImportBranch = branches.find(branch => branch.code === importBranchCode)
+          || branches.find(branch => branch.status === 'Active');
         let imported = 0;
         const importedEmployees: Employee[] = [];
+        const replacements = new Map<string, Employee>();
+        let skippedDuplicates = 0;
         const errors: string[] = [];
-        rows.slice(1).forEach((columns, index) => {
-          if (!columns.some(value => String(value).trim())) return;
-          const [fullName, icNumber, position, nationality, dateOfJoin, gender, branchCode, branch, bankName, accountNumber, telephoneNumber, residentialAddress, basicSalary, epfNumber, socsoNumber, workShift, otShift, offDay, status] = columns.map(value => String(value).trim());
-          const foundBranch = branches.find(b => b.code === branchCode);
+        const dataRows = rows.slice(legacyFormat ? legacyHeaderIndex + 1 : 1);
+        const initialSiteRow = legacyFormat
+          ? rows.slice(0, legacyHeaderIndex).reverse().find(row => /^SITE\s*:/i.test(String(row[0] || '').trim()))
+          : undefined;
+        let currentSiteName = initialSiteRow
+          ? String(initialSiteRow[0]).replace(/^SITE\s*:\s*/i, '').trim()
+          : selectedImportBranch?.name || '';
+        const importBranches = new Map(branches.map(branch => [branch.name.trim().toLowerCase(), branch]));
+        const makeBranchCode = (siteName: string) => {
+          // Staff Details workbooks do not include a site location, so their
+          // auto-created branches use the import default: Kuala Lumpur.
+          const prefix = 'KL';
+          const usedNumbers = [...branches, ...Array.from(importBranches.values())]
+            .map(branch => branch.code.match(new RegExp(`^${prefix}(\\d{3})$`))?.[1])
+            .filter(Boolean)
+            .map(Number);
+          return `${prefix}${String(Math.max(0, ...usedNumbers) + 1).padStart(3, '0')}`;
+        };
+        const ensureImportBranch = async (siteName: string) => {
+          const normalizedName = siteName.trim().toLowerCase();
+          const existing = importBranches.get(normalizedName);
+          if (existing) return existing;
+          const newBranch = {
+            code: makeBranchCode(siteName),
+            name: siteName.trim(),
+            location: 'Kuala Lumpur',
+            state: 'W.P. Kuala Lumpur',
+            address: '',
+            contact: '',
+            email: '',
+            contactPerson: '',
+            otRate: 7.5,
+            restDayRate: 15,
+            publicHolidayRate: 22.5,
+            status: 'Active' as const,
+          };
+          await addBranch(newBranch);
+          importBranches.set(normalizedName, newBranch);
+          return newBranch;
+        };
+        if (legacyFormat && currentSiteName) await ensureImportBranch(currentSiteName);
+        const parseDate = (rawValue: string) => {
+          const raw = rawValue.trim();
+          if (!raw) return '';
+          if (/^\d+(\.\d+)?$/.test(raw)) {
+            const date = XLSX.SSF.parse_date_code(Number(raw), { date1904: !!workbook.Workbook?.WBProps?.date1904 });
+            if (!date || date.y < 1900 || date.y > 9999) return '';
+            return `${date.y}-${String(date.m).padStart(2, '0')}-${String(date.d).padStart(2, '0')}`;
+          }
+          if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+          const parts = raw.split(/[/-]/).map(Number);
+          if (parts.length !== 3 || parts.some(Number.isNaN)) return '';
+          const [first, second, third] = parts;
+          const year = third < 100 ? 2000 + third : third;
+          const month = first > 12 ? second : first;
+          const day = first > 12 ? first : second;
+          if (month < 1 || month > 12 || day < 1 || day > 31) return '';
+          return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        };
+        const normalizeTime = (rawValue: string, fallback: string) => {
+          const raw = rawValue.trim().toLowerCase().replace(/\./g, ':');
+          const match = raw.match(/(\d{1,2}):?(\d{2})?\s*(am|pm)?\s*-\s*(\d{1,2}):?(\d{2})?\s*(am|pm)?/);
+          if (!match) return fallback;
+          const convert = (hourText: string, minuteText: string | undefined, meridiem?: string) => {
+            let hour = Number(hourText);
+            const minute = Number(minuteText || 0);
+            if (meridiem === 'pm' && hour < 12) hour += 12;
+            if (meridiem === 'am' && hour === 12) hour = 0;
+            return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+          };
+          const firstMeridiem = match[3] || match[6];
+          const secondMeridiem = match[6] || match[3];
+          return `${convert(match[1], match[2], firstMeridiem)}-${convert(match[4], match[5], secondMeridiem)}`;
+        };
+        const normalizeOffDay = (rawValue: string) => {
+          const value = rawValue.trim();
+          return !value || value === '-' || value === '0' ? 'N/A' : value;
+        };
+        for (const [index, columns] of dataRows.entries()) {
+          if (!columns.some(value => String(value).trim())) continue;
+          const values = columns.map(value => String(value).trim());
+
+          if (legacyFormat && /^SITE\s*:/i.test(values[0] || '')) {
+            currentSiteName = values[0].replace(/^SITE\s*:\s*/i, '').trim();
+            if (currentSiteName) await ensureImportBranch(currentSiteName);
+            continue;
+          }
+
+          // The Staff Details workbook can contain multiple site sections.
+          // Only rows with an employee name and designation are data rows;
+          // site labels and repeated section headers must not be reported as errors.
+          if (legacyFormat && (
+            !legacyValue(values, 'FULL NAME') ||
+            !legacyValue(values, 'DESIGNATION') ||
+            normalizeHeader(legacyValue(values, 'FULL NAME')) === 'FULL NAME' ||
+            normalizeHeader(legacyValue(values, 'DESIGNATION')) === 'DESIGNATION'
+          )) continue;
+
+          const siteBranch = importBranches.get(currentSiteName.toLowerCase()) || selectedImportBranch;
+          const [fullName, icNumber, position, nationality, rawDateOfJoin, gender, sheetBranchCode, sheetBranch, bankName, accountNumber, telephoneNumber, residentialAddress, basicSalary, epfNumber, socsoNumber, workShift, otShift, offDay, status, projectName, projectPayStructure] = legacyFormat
+            ? [legacyValue(values, 'FULL NAME'), legacyValue(values, 'IC/PASSPORT NO', 'IC/PASSPORT NUMBER'), legacyValue(values, 'DESIGNATION'), legacyValue(values, 'NATIONALITY'), legacyValue(values, 'DATE OF JOIN'), legacyValue(values, 'GENDER'), siteBranch?.code || '', siteBranch?.name || '', legacyValue(values, 'BANK', 'BANK NAME'), legacyValue(values, 'ACCOUNT NUMBER'), legacyValue(values, 'TELEPHONE NO.'), legacyValue(values, 'ADDRESS'), legacyValue(values, 'BASIC SALARY'), legacyValue(values, 'EPF NO', 'EPF NUMBER'), legacyValue(values, 'PERKESO', 'PERKESO NUMBER', 'SOCSO NUMBER'), legacyValue(values, 'SHIFT'), legacyValue(values, 'OT'), legacyValue(values, 'OFFDAY'), legacyValue(values, 'EMPLOYMENT STATUS') || 'Active', '', '']
+            : [...requiredHeaders, 'PROJECT NAME', 'PROJECT PAY STRUCTURE'].map(header => {
+              const columnIndex = headers.indexOf(header);
+              return columnIndex >= 0 ? values[columnIndex] || '' : '';
+            });
+          const dateOfJoin = parseDate(rawDateOfJoin);
+          const allowanceColumn = headers.findIndex(header => ['MONTHLY ALLOWANCE', 'MONTHLY ALLOWANCE (RM)'].includes(header));
+          const allowanceValue = allowanceColumn >= 0 ? values[allowanceColumn] || '' : '';
+          const monthlyAllowance = allowanceValue ? Number(allowanceValue.replace(/,/g, '')) : undefined;
+          if (monthlyAllowance !== undefined && (!Number.isFinite(monthlyAllowance) || monthlyAllowance < 0)) {
+            errors.push(`Row ${index + 2}: invalid monthly allowance`);
+            continue;
+          }
+          if (rawDateOfJoin.trim() && !dateOfJoin) {
+            errors.push(`Row ${index + 2}: invalid Date of Join`);
+            continue;
+          }
+          const hasSheetBranch = Boolean(sheetBranchCode || sheetBranch);
+          const foundBranch = hasSheetBranch
+            ? importBranches.get(sheetBranch.trim().toLowerCase()) || branches.find(b => b.code === sheetBranchCode)
+            : selectedImportBranch;
+          const branchCode = foundBranch?.code || sheetBranchCode;
+          const branch = foundBranch?.name || sheetBranch;
+          if (!hasSheetBranch && !foundBranch) {
+            errors.push(`Row ${index + 2}: select a Branch because this sheet does not specify a branch/site`);
+            continue;
+          }
+          if (hasSheetBranch && (!foundBranch || (sheetBranchCode && sheetBranchCode !== foundBranch.code) || (sheetBranch && sheetBranch.toLowerCase() !== foundBranch.name.trim().toLowerCase()))) {
+            errors.push(`Row ${index + 2}: invalid or conflicting branch details`);
+            continue;
+          }
+          const foundProject = projectName ? projects.find(p => p.name.toLowerCase() === projectName.toLowerCase() && p.branchCode === branchCode) : undefined;
           if (!fullName || !position || !branchCode || !branch || !basicSalary || !status) {
             errors.push(`Row ${index + 2}: missing mandatory data`);
-            return;
+            continue;
           }
-          if (!foundBranch || !['Active', 'Inactive'].includes(status) || Number.isNaN(Number(basicSalary))) {
+          if (!foundBranch || !['Active', 'Inactive'].includes(status) || Number.isNaN(Number(basicSalary)) || (projectName && !foundProject)) {
             errors.push(`Row ${index + 2}: invalid branch, salary, or status`);
+            continue;
+          }
+          if (projectPayStructure && !['8+3', '8+4'].includes(projectPayStructure)) {
+            errors.push(`Row ${index + 2}: project pay structure must be 8+3 or 8+4`);
+            continue;
+          }
+          const normalizeIc = (value: string) => value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+          const normalizedIc = normalizeIc(icNumber);
+          const existingMatches = normalizedIc ? employees.filter(employee => normalizeIc(employee.icNumber || '') === normalizedIc) : [];
+          if (existingMatches.length > 1) {
+            errors.push(`Row ${index + 2}: multiple existing employees share this IC/Passport Number; resolve them before importing`);
+            continue;
+          }
+          const duplicateEmployee = normalizedIc
+            ? importedEmployees.find(employee => normalizeIc(employee.icNumber || '') === normalizedIc)
+              || (existingMatches[0] && (replacements.get(existingMatches[0].id) || existingMatches[0]))
+            : undefined;
+          const normalizedPosition = position.toLowerCase().includes('ketua') || position.toLowerCase().includes('head') ? 'Head Guard' : position.toLowerCase().includes('mobile') ? 'Mobile Guard' : position.toLowerCase().includes('supervisor') ? 'Supervisor' : 'Static Guard';
+          const guardCode = normalizedPosition === 'Head Guard' ? 'HG' : normalizedPosition === 'Mobile Guard' ? 'MG' : normalizedPosition === 'Supervisor' ? 'SV' : 'SG';
+          const nationalityCode = nationality.toLowerCase() === 'malaysian' ? 'M' : 'I';
+          const prefix = `${guardCode}${nationalityCode}`;
+          const sequence = Math.max(0, ...employees.filter(emp => new RegExp(`^${prefix}\\d{3}$`).test(emp.employeeNo || '')).map(emp => Number(emp.employeeNo.slice(prefix.length)) || 0), ...importedEmployees.filter(emp => new RegExp(`^${prefix}\\d{3}$`).test(emp.employeeNo)).map(emp => Number(emp.employeeNo.slice(prefix.length)) || 0)) + 1;
+          const newEmployee: Employee = { id: crypto.randomUUID(), employeeNo: `${prefix}${String(sequence).padStart(3, '0')}`, fullName, icNumber, position: normalizedPosition, nationality, dateOfJoin, gender, branchCode, branch, basicSalary: Number(basicSalary), bankName, accountNumber, telephoneNumber, residentialAddress, epfNumber, socsoNumber, normalOtMonthlyTarget: legacyFormat ? (Number(legacyValue(values, 'REIMBURSEMENT/NORMAL OT PAY')) || undefined) : undefined, workShift: normalizeTime(workShift, '07:00-15:00'), otShift: normalizeTime(otShift, '15:00-19:00'), offDay: normalizeOffDay(offDay), projectId: foundProject?.id, status: status as 'Active' | 'Inactive' };
+          if (newEmployee.bankName.trim().toUpperCase() === 'CASH') newEmployee.accountNumber = '-';
+          newEmployee.monthlyAllowance = monthlyAllowance ?? duplicateEmployee?.monthlyAllowance ?? 0;
+          if (duplicateEmployee) {
+            const replace = await new Promise<boolean>(resolve => {
+              setDuplicateImport({ existing: duplicateEmployee, incoming: newEmployee, resolve });
+            });
+            if (!replace) {
+              skippedDuplicates++;
+              continue;
+            }
+            const replacement: Employee = {
+              ...newEmployee,
+              id: duplicateEmployee.id,
+              employeeNo: duplicateEmployee.employeeNo,
+              createdDate: duplicateEmployee.createdDate,
+              archivedDate: duplicateEmployee.archivedDate,
+              projectId: foundProject?.id || (duplicateEmployee.branchCode === branchCode ? duplicateEmployee.projectId : undefined),
+            };
+            const stagedIndex = importedEmployees.findIndex(employee => employee.id === duplicateEmployee.id);
+            if (stagedIndex >= 0) importedEmployees[stagedIndex] = replacement;
+            else replacements.set(duplicateEmployee.id, replacement);
+            continue;
+          }
+          importedEmployees.push(newEmployee);
+          imported++;
+        }
+        if (imported || replacements.size) {
+          try {
+            for (const replacement of replacements.values()) await replaceImportedEmployee(replacement);
+            if (imported) await addEmployees(importedEmployees);
+            toast.success(`Imported ${imported} new employee(s), replaced ${replacements.size} existing employee(s), skipped ${skippedDuplicates} duplicate(s).`);
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : 'Unable to save imported employees to the database.');
             return;
           }
-          const guardCode = position === 'Head Guard' ? 'HG' : position === 'Mobile Guard' ? 'MG' : position === 'Supervisor' ? 'SV' : 'SG';
-          const nationalityCode = nationality.toLowerCase() === 'malaysian' ? 'M' : 'I';
-          const stateName = foundBranch.state || foundBranch.location || '';
-          const stateCode = stateName.includes('Kuala Lumpur') ? 'K' : stateName.replace(/^W\.P\.\s*/i, '').trim().charAt(0).toUpperCase() || 'S';
-          const prefix = `${guardCode}${nationalityCode}${stateCode}`;
-          const sequence = Math.max(0, ...employees.filter(emp => emp.branchCode === branchCode && emp.employeeNo?.startsWith(prefix)).map(emp => Number(emp.employeeNo.slice(prefix.length)) || 0), ...importedEmployees.filter(emp => emp.branchCode === branchCode && emp.employeeNo.startsWith(prefix)).map(emp => Number(emp.employeeNo.slice(prefix.length)) || 0)) + 1;
-          const newEmployee: Employee = { id: crypto.randomUUID(), employeeNo: `${prefix}${String(sequence).padStart(3, '0')}`, fullName, icNumber, position, nationality, dateOfJoin, gender, branchCode, branch, basicSalary: Number(basicSalary), bankName, accountNumber, telephoneNumber, residentialAddress, epfNumber, socsoNumber, workShift: workShift || '07:00-15:00', otShift: otShift || '15:00-19:00', offDay, status: status as 'Active' | 'Inactive' };
-          importedEmployees.push(newEmployee);
-          addEmployee(newEmployee);
-          imported++;
-        });
-        if (imported) toast.success(`Successfully imported ${imported} employee(s).`);
+        }
         if (errors.length) toast.error(`${errors.length} row(s) were skipped. ${errors[0]}`);
-        if (imported) setShowImportModal(false);
-      } catch {
-        toast.error('Unable to read this file. Please use the sample template.');
+        if (imported || replacements.size) setShowImportModal(false);
+        else if (skippedDuplicates) toast.info(`Skipped ${skippedDuplicates} duplicate employee(s). Existing data was not changed.`);
+      } catch (error) {
+        console.error('Employee import failed:', error);
+        toast.error(error instanceof Error ? error.message : 'Unable to process this file. Please use the sample template.');
+      } finally {
+        setIsImporting(false);
       }
     };
     reader.readAsArrayBuffer(file);
@@ -475,42 +680,45 @@ export default function EmployeeManagement() {
       .map(id => employees.find(e => e.id === id))
       .filter(e => e);
 
-    // Create CSV headers
-    const headers = [
-      'Employee No',
-      'Full Name',
-      'IC Number',
-      'Position',
-      'Branch Code',
-      'Branch',
-      'Basic Salary',
-      'Bank Name',
-      'Account Number',
-      'EPF Number',
-      'SOCSO Number',
-      'Status'
-    ];
+    const headers = ['Full Name', 'IC/Passport Number', 'Position', 'Nationality', 'Date of Join', 'Gender', 'Branch Code', 'Branch', 'Bank', 'Account Number', 'Telephone No.', 'Address', 'Basic Salary', 'EPF Number', 'PERKESO Number', 'Shift', 'OT', 'Offday', 'Employment Status', 'Project Name', 'Project Pay Structure', 'Monthly Allowance'];
+    const csvEscape = (value: unknown) => {
+      const text = String(value ?? '');
+      return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    };
 
     // Create CSV rows
-    const rows = employeesToExport.map(emp => [
-      emp.employeeNo,
-      `"${emp.fullName}"`,
-      emp.icNumber,
-      `"${emp.position}"`,
-      emp.branchCode,
-      `"${emp.branch}"`,
-      emp.basicSalary.toFixed(2),
-      `"${emp.bankName}"`,
-      emp.accountNumber,
-      emp.epfNumber,
-      emp.socsoNumber,
-      emp.status
-    ]);
+    const rows = employeesToExport.map(emp => {
+      const project = projects.find(item => item.id === emp.projectId);
+      return [
+        emp.fullName,
+        emp.icNumber,
+        emp.position,
+        emp.nationality || '',
+        emp.dateOfJoin || '',
+        emp.gender || '',
+        emp.branchCode,
+        emp.branch,
+        emp.bankName,
+        emp.accountNumber,
+        emp.telephoneNumber || '',
+        emp.residentialAddress || '',
+        Number(emp.basicSalary || 0).toFixed(2),
+        emp.epfNumber,
+        emp.socsoNumber,
+        emp.workShift || '07:00-15:00',
+        emp.otShift || '15:00-19:00',
+        emp.offDay || 'N/A',
+        emp.status,
+        project?.name || '',
+        project?.payStructure || '',
+        Number(emp.monthlyAllowance || 0).toFixed(2)
+      ];
+    });
 
     // Combine headers and rows
     const csvContent = [
       headers.join(','),
-      ...rows.map(row => row.join(','))
+      ...rows.map(row => row.map(csvEscape).join(','))
     ].join('\n');
 
     // Create blob and download
@@ -690,7 +898,7 @@ export default function EmployeeManagement() {
                 >
                   <option value="ALL">All Branches</option>
                   {branches.filter(b => b.status === 'Active').map(branch => (
-                    <option key={branch.code} value={branch.code}>{branch.name}</option>
+                    <option key={branch.code} value={branch.code}>{branch.code} - {branch.name}</option>
                   ))}
                 </select>
 
@@ -750,6 +958,9 @@ export default function EmployeeManagement() {
                   Status
                 </th>
                 <th className="px-4 py-3 text-center text-xs font-medium text-slate-500 uppercase tracking-wider">
+                  Last Working Day
+                </th>
+                <th className="px-4 py-3 text-center text-xs font-medium text-slate-500 uppercase tracking-wider">
                   Actions
                 </th>
               </tr>
@@ -800,11 +1011,16 @@ export default function EmployeeManagement() {
                     RM {employee.basicSalary?.toFixed(2) || '0.00'}
                   </td>
                   <td className="px-4 py-3 text-center">
-                    <span className={`px-3 py-1 text-xs font-medium rounded-full ${
+                    <span className={`inline-flex whitespace-nowrap px-3 py-1 text-xs font-medium rounded-full ${
                       employee.status === 'Active' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
                     }`}>
-                      {employee.status}
+                      {formatEmployeeStatus(employee)}
                     </span>
+                  </td>
+                  <td className="px-4 py-3 text-center text-sm text-slate-600 whitespace-nowrap">
+                    {employee.status === 'Inactive' && employee.inactiveDate
+                      ? new Date(`${employee.inactiveDate}T12:00:00`).toLocaleDateString('en-GB')
+                      : '-'}
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center justify-center gap-2">
@@ -969,6 +1185,7 @@ export default function EmployeeManagement() {
       {viewingEmployee && (
         <EmployeeDetailModal
           employee={viewingEmployee}
+          onEdit={() => { setEditingEmployee(viewingEmployee); setViewingEmployee(null); setShowForm(true); }}
           onClose={() => setViewingEmployee(null)}
         />
       )}
@@ -1071,6 +1288,18 @@ export default function EmployeeManagement() {
               <p className="text-sm text-slate-600 mt-1">Upload Excel or CSV file to import multiple employees</p>
             </div>
             <div className="p-6">
+              <div className="mb-4">
+                <label className="block text-sm font-medium text-slate-700 mb-2">Branch</label>
+                <select
+                  value={importBranchCode || branches.find(branch => branch.status === 'Active')?.code || ''}
+                  onChange={(e) => setImportBranchCode(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  {branches.filter(branch => branch.status === 'Active').map(branch => (
+                    <option key={branch.code} value={branch.code}>{branch.name} ({branch.code})</option>
+                  ))}
+                </select>
+              </div>
               <div className="flex justify-end mb-4">
                 <button onClick={downloadSampleTemplate} className="px-3 py-2 border border-blue-300 text-blue-700 rounded-lg hover:bg-blue-50 text-sm">
                   <Download className="w-4 h-4 inline mr-1" />
@@ -1081,13 +1310,14 @@ export default function EmployeeManagement() {
                 <Upload className="w-12 h-12 mx-auto mb-4 text-slate-400" />
                 <h4 className="text-sm font-medium text-slate-900 mb-2">Upload Employee Data</h4>
                 <p className="text-xs text-slate-600 mb-4">
-                  Required columns: Full Name, IC/Passport Number, Position, Nationality, Date of Join, Gender, Branch Code, Branch, Bank, Account Number, Telephone No., Address, Basic Salary, EPF Number, PERKESO Number, Shift, OT, Offday, Employment Status. Employee Number is generated automatically.
+                  Required columns: Full Name, IC/Passport Number, Position, Nationality, Gender, Bank, Account Number, Telephone No., Address, Basic Salary, EPF Number, PERKESO Number, Shift, OT, Offday, Employment Status. Optional: Branch Code, Branch, Date of Join, Project Name, Project Pay Structure. Employee Number is generated automatically.
                 </p>
                 <label className="inline-block px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 cursor-pointer">
                   <input
                     type="file"
                     accept=".csv,.xlsx,.xls"
                     onChange={handleImportFile}
+                    disabled={isImporting}
                     className="hidden"
                   />
                   Choose File
@@ -1101,13 +1331,14 @@ export default function EmployeeManagement() {
                   Jane Smith,910202022345,Static Guard,Malaysian,2026-10-01,Female,PPU-BK,PPU HalalHub Batu Kawan,CIMB,0987654321,013-4567890,Sample address,2200,1200,EP234567,SO234567,07:00-15:00,15:00-19:00,Monday,Active
                 </code>
                 <p className="text-xs text-blue-700 mt-2">
-                  Column order: Full Name, IC/Passport Number, Position, Nationality, Date of Join, Gender, Branch Code, Branch, Bank, Account Number, Telephone No., Address, Basic Salary, EPF Number, PERKESO Number, Shift, OT, Offday, Employment Status. Salary must be numeric and status must be Active or Inactive.
+                  Column order: Full Name, IC/Passport Number, Position, Nationality, Date of Join, Gender, Branch Code, Branch, Bank, Account Number, Telephone No., Address, Basic Salary, EPF Number, PERKESO Number, Shift, OT, Offday, Employment Status, Project Name, Project Pay Structure. Salary must be numeric, status must be Active or Inactive, and project columns must match an existing project for the selected branch.
                 </p>
               </div>
             </div>
             <div className="px-6 py-4 border-t border-slate-200 flex justify-end gap-3">
               <button
                 onClick={() => setShowImportModal(false)}
+                disabled={isImporting}
                 className="px-4 py-2 border border-slate-300 rounded-lg hover:bg-slate-50 text-slate-700"
               >
                 Cancel
@@ -1118,6 +1349,19 @@ export default function EmployeeManagement() {
       )}
 
       {/* Assign Branch Modal */}
+      {duplicateImport && (
+        <ConfirmDialog
+          title="Duplicate Employee"
+          message={`IC/Passport ${duplicateImport.incoming.icNumber} matches ${duplicateImport.existing.fullName} (${duplicateImport.existing.employeeNo}). Replace their details with this imported row, or skip it?`}
+          warningBox={`Incoming: ${duplicateImport.incoming.fullName}; ${duplicateImport.incoming.branch}; ${duplicateImport.incoming.position}; Basic Salary RM ${duplicateImport.incoming.basicSalary.toFixed(2)}; Date of Join ${duplicateImport.incoming.dateOfJoin || '-'}. The existing employee ID and number will be preserved.`}
+          onConfirm={() => { duplicateImport.resolve(true); setDuplicateImport(null); }}
+          onCancel={() => { duplicateImport.resolve(false); setDuplicateImport(null); }}
+          confirmText="Replace"
+          cancelText="Skip"
+          confirmStyle="warning"
+        />
+      )}
+
       {showAssignBranchModal && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-lg shadow-xl max-w-md w-full">
@@ -1137,7 +1381,7 @@ export default function EmployeeManagement() {
                 className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
               >
                 {branches.filter(b => b.status === 'Active').map(branch => (
-                  <option key={branch.code} value={branch.code}>{branch.name}</option>
+                  <option key={branch.code} value={branch.code}>{branch.code} - {branch.name}</option>
                 ))}
               </select>
               <div className="mt-4 bg-amber-50 border border-amber-200 rounded-lg p-3">
@@ -1458,7 +1702,7 @@ export default function EmployeeManagement() {
                                 <th style="background: #f1f5f9; padding: 10px; text-align: left; font-size: 11px; font-weight: 600; color: #475569; text-transform: uppercase; border-bottom: 2px solid #cbd5e1;">IC Number</th>
                                 <th style="background: #f1f5f9; padding: 10px; text-align: left; font-size: 11px; font-weight: 600; color: #475569; text-transform: uppercase; border-bottom: 2px solid #cbd5e1;">Position</th>
                                 <th style="background: #f1f5f9; padding: 10px; text-align: left; font-size: 11px; font-weight: 600; color: #475569; text-transform: uppercase; border-bottom: 2px solid #cbd5e1;">Bank Details</th>
-                                <th style="background: #f1f5f9; padding: 10px; text-align: right; font-size: 11px; font-weight: 600; color: #475569; text-transform: uppercase; border-bottom: 2px solid #cbd5e1;">Salary</th>
+                                <th style="background: #f1f5f9; padding: 10px; text-align: right; font-size: 11px; font-weight: 600; color: #475569; text-transform: uppercase; border-bottom: 2px solid #cbd5e1;">Basic Salary</th>
                               </tr>
                             </thead>
                             <tbody>

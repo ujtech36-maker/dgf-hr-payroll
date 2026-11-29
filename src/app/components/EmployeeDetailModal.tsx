@@ -1,13 +1,15 @@
-import { X, Printer } from 'lucide-react';
+import { X, Printer, Pencil } from 'lucide-react';
 import { Employee } from '../context/PayrollContext';
 import { toast } from 'sonner';
+import { formatEmployeeStatus } from '../utils/employeeStatus';
 
 interface EmployeeDetailModalProps {
   employee: Employee;
   onClose: () => void;
+  onEdit?: () => void;
 }
 
-export default function EmployeeDetailModal({ employee, onClose }: EmployeeDetailModalProps) {
+export default function EmployeeDetailModal({ employee, onClose, onEdit }: EmployeeDetailModalProps) {
   const handlePrint = () => {
     const printWindow = window.open('', '_blank');
     if (printWindow) {
@@ -133,7 +135,7 @@ export default function EmployeeDetailModal({ employee, onClose }: EmployeeDetai
                 <div class="info-item">
                   <div class="info-label">Status</div>
                   <div class="info-value">
-                    <span class="status-badge status-${employee.status.toLowerCase()}">${employee.status}</span>
+                    <span class="status-badge status-${employee.status.toLowerCase()}">${formatEmployeeStatus(employee)}</span>
                   </div>
                 </div>
               </div>
@@ -158,6 +160,7 @@ export default function EmployeeDetailModal({ employee, onClose }: EmployeeDetai
                   <div class="info-label">Basic Salary</div>
                   <div class="info-value">RM ${employee.basicSalary.toFixed(2)}</div>
                 </div>
+                <div class="info-item"><div class="info-label">Monthly Allowance</div><div class="info-value">RM ${Number(employee.monthlyAllowance || 0).toFixed(2)}</div></div>
               </div>
             </div>
 
@@ -240,6 +243,7 @@ export default function EmployeeDetailModal({ employee, onClose }: EmployeeDetai
             </div>
             <div><p className="text-xs sm:text-sm text-slate-600 mb-1">Nationality</p><p className="text-sm sm:text-base font-medium text-slate-900">{employee.nationality || '-'}</p></div>
             <div><p className="text-xs sm:text-sm text-slate-600 mb-1">Date of Join</p><p className="text-sm sm:text-base font-medium text-slate-900">{employee.dateOfJoin || '-'}</p></div>
+            <div><p className="text-xs sm:text-sm text-slate-600 mb-1">Monthly Allowance</p><p className="text-sm sm:text-base font-medium text-slate-900">RM {Number(employee.monthlyAllowance || 0).toFixed(2)}</p></div>
             <div><p className="text-xs sm:text-sm text-slate-600 mb-1">Gender</p><p className="text-sm sm:text-base font-medium text-slate-900">{employee.gender || '-'}</p></div>
             <div>
               <p className="text-xs sm:text-sm text-slate-600 mb-1">Position</p>
@@ -261,7 +265,7 @@ export default function EmployeeDetailModal({ employee, onClose }: EmployeeDetai
             <div className="sm:col-span-2"><p className="text-xs sm:text-sm text-slate-600 mb-1">Address</p><p className="text-sm sm:text-base font-medium text-slate-900">{employee.residentialAddress || '-'}</p></div>
             <div><p className="text-xs sm:text-sm text-slate-600 mb-1">Shift</p><p className="text-sm sm:text-base font-medium text-slate-900">{employee.workShift || '-'}</p></div>
             <div><p className="text-xs sm:text-sm text-slate-600 mb-1">OT</p><p className="text-sm sm:text-base font-medium text-slate-900">{employee.otShift || '-'}</p></div>
-            <div><p className="text-xs sm:text-sm text-slate-600 mb-1">Offday</p><p className="text-sm sm:text-base font-medium text-slate-900">{employee.offDay || '-'}</p></div>
+            <div><p className="text-xs sm:text-sm text-slate-600 mb-1">Offday</p><p className="text-sm sm:text-base font-medium text-slate-900">{employee.offDay || 'N/A'}</p></div>
             <div>
               <p className="text-xs sm:text-sm text-slate-600 mb-1">Bank</p>
               <p className="text-sm sm:text-base font-medium text-slate-900">{employee.bankName}</p>
@@ -285,13 +289,22 @@ export default function EmployeeDetailModal({ employee, onClose }: EmployeeDetai
                   ? 'bg-green-100 text-green-800'
                   : 'bg-red-100 text-red-800'
               }`}>
-                {employee.status}
+                {formatEmployeeStatus(employee)}
               </span>
             </div>
+            {employee.status === 'Inactive' && (
+              <div>
+                <p className="text-xs sm:text-sm text-slate-600 mb-1">Last Working Day</p>
+                <p className="text-sm sm:text-base font-medium text-slate-900">
+                  {employee.inactiveDate ? new Date(`${employee.inactiveDate}T12:00:00`).toLocaleDateString('en-GB') : '-'}
+                </p>
+              </div>
+            )}
           </div>
         </div>
 
         <div className="px-4 sm:px-6 py-3 sm:py-4 bg-slate-50 rounded-b-lg flex items-center justify-end gap-3">
+          {onEdit && <button onClick={onEdit} className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-sm"><Pencil className="w-4 h-4" />Edit Employee</button>}
           <button
             onClick={handlePrint}
             className="flex items-center gap-2 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-colors text-sm sm:text-base"

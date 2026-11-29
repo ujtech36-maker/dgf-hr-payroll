@@ -1,8 +1,10 @@
 import { useState, useEffect } from 'react';
 import { Attendance } from '../context/PayrollContext';
 import { Save, X, Calculator } from 'lucide-react';
+import { isNepaleseEmployee } from '../utils/employeeDayType';
 
 interface Employee {
+  nationality?: string;
   id: string;
   employeeNo: string;
   fullName: string;
@@ -28,6 +30,7 @@ export default function MultiAttendanceEditor({
 }: MultiAttendanceEditorProps) {
   const [editedAttendance, setEditedAttendance] = useState<Map<string, Attendance>>(new Map());
   const [hasChanges, setHasChanges] = useState(false);
+  const showSpecialDays = employees.some(employee => !isNepaleseEmployee(employee));
 
   useEffect(() => {
     const initialData = new Map<string, Attendance>();
@@ -79,8 +82,8 @@ export default function MultiAttendanceEditor({
               <th className="px-4 py-3 text-left font-medium text-slate-700">Branch</th>
               <th className="px-4 py-3 text-center font-medium text-slate-700">Attendance Days</th>
               <th className="px-4 py-3 text-center font-medium text-slate-700">OT Hours</th>
-              <th className="px-4 py-3 text-center font-medium text-slate-700">Rest Day Hours</th>
-              <th className="px-4 py-3 text-center font-medium text-slate-700">PH Hours</th>
+              {showSpecialDays && <th className="px-4 py-3 text-center font-medium text-slate-700">Rest Day Hours</th>}
+              {showSpecialDays && <th className="px-4 py-3 text-center font-medium text-slate-700">PH Hours</th>}
               <th className="px-4 py-3 text-center font-medium text-slate-700">OT Replacement</th>
               <th className="px-4 py-3 text-center font-medium text-slate-700">Unpaid Days</th>
             </tr>
@@ -117,26 +120,26 @@ export default function MultiAttendanceEditor({
                       className="w-20 px-2 py-1 text-center border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
                     />
                   </td>
-                  <td className="px-4 py-3">
-                    <input
+                  {showSpecialDays && (<td className="px-4 py-3">
+                    {isNepaleseEmployee(emp) ? '-' : (<input
                       type="number"
                       min="0"
                       step="0.5"
                       value={att.restDayHours}
                       onChange={(e) => handleFieldChange(emp.id, 'restDayHours', parseFloat(e.target.value) || 0)}
                       className="w-20 px-2 py-1 text-center border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </td>
-                  <td className="px-4 py-3">
-                    <input
+                    />)}
+                  </td>)}
+                  {showSpecialDays && (<td className="px-4 py-3">
+                    {isNepaleseEmployee(emp) ? '-' : (<input
                       type="number"
                       min="0"
                       step="0.5"
                       value={att.publicHolidayHours}
                       onChange={(e) => handleFieldChange(emp.id, 'publicHolidayHours', parseFloat(e.target.value) || 0)}
                       className="w-20 px-2 py-1 text-center border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </td>
+                    />)}
+                  </td>)}
                   <td className="px-4 py-3">
                     <input
                       type="number"
