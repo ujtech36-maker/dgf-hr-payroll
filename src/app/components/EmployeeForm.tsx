@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { ChevronDown, X } from 'lucide-react';
 import { Employee, Branch, Project } from '../context/PayrollContext';
 import { malaysiaDate } from '../utils/employeeStatus';
+import { isValidBirthDate } from '../utils/employeeEpf';
 
 const SHIFT_OPTIONS = [
   { shift: '07:00-15:00', ot: '15:00-19:00', label: '7:00 AM - 3:00 PM' },
@@ -13,7 +14,7 @@ interface EmployeeFormProps {
   branches: Branch[];
   projects?: Project[];
   employees?: Employee[];
-  onSave: (employee: Partial<Employee>) => void;
+  onSave: (employee: Partial<Employee>) => Promise<void>;
   onCancel: () => void;
 }
 
@@ -37,6 +38,7 @@ export default function EmployeeForm({ employee, branches, projects = [], employ
     nationality: 'Malaysian',
     gender: '',
     dateOfJoin: '',
+    dateOfBirth: '',
     telephoneNumber: '',
     residentialAddress: '',
     workShift: SHIFT_OPTIONS[0].shift,
@@ -47,6 +49,7 @@ export default function EmployeeForm({ employee, branches, projects = [], employ
   });
   const [nationalityOptions, setNationalityOptions] = useState<string[]>([]);
   const [validationError, setValidationError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
   const [nationalityOpen, setNationalityOpen] = useState(false);
 
   useEffect(() => {
@@ -63,6 +66,7 @@ export default function EmployeeForm({ employee, branches, projects = [], employ
     if (employee) {
       setFormData({
         ...employee,
+        dateOfBirth: employee.dateOfBirth === '-' ? '' : employee.dateOfBirth ?? '',
         monthlyAllowance: Number(employee.monthlyAllowance) || 0,
         accountNumber: employee.bankName?.trim().toUpperCase() === 'CASH' ? '-' : employee.accountNumber,
         workShift: employee.workShift || SHIFT_OPTIONS[0].shift,
@@ -77,6 +81,7 @@ export default function EmployeeForm({ employee, branches, projects = [], employ
         branch: defaultBranch?.name || '',
         branchCode: defaultBranch?.code || '',
         dateOfJoin: '',
+        dateOfBirth: '',
         paymentStructure: prev.nationality?.toLowerCase() === 'malaysian' ? '8+3' : '8+4',
       }));
     }
@@ -95,7 +100,11 @@ export default function EmployeeForm({ employee, branches, projects = [], employ
   };
 
   const handleNationalityChange = (nationality: string) => {
-    setFormData(prev => ({ ...prev, nationality, paymentStructure: nationality.toLowerCase() === 'malaysian' ? '8+3' : '8+4' }));
+    const citizen = nationality.trim().toLowerCase() === 'malaysian';
+    setFormData(prev => ({
+      ...prev, nationality,
+      paymentStructure: citizen ? '8+3' : '8+4',
+    }));
   };
 
   const handleBranchChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -110,8 +119,13 @@ export default function EmployeeForm({ employee, branches, projects = [], employ
     }));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
+    if (formData.dateOfBirth && (!isValidBirthDate(formData.dateOfBirth) || formData.dateOfBirth > malaysiaDate())) {
+      setValidationError('Enter a valid date of birth that is not in the future.');
+      return;
+    }
     if (!Number.isFinite(Number(formData.monthlyAllowance ?? 0)) || Number(formData.monthlyAllowance ?? 0) < 0) {
       setValidationError('Monthly allowance must be a non-negative amount.');
       return;
@@ -131,7 +145,14 @@ export default function EmployeeForm({ employee, branches, projects = [], employ
     const nextNumber = Math.max(0, ...employees
       .filter(emp => emp.id !== employee?.id && new RegExp(`^${prefix}\\d{3}$`).test(emp.employeeNo || ''))
       .map(emp => Number(emp.employeeNo.slice(prefix.length)) || 0)) + 1;
-    onSave({ ...formData, employeeNo: `${prefix}${existingNumber || String(nextNumber).padStart(3, '0')}` });
+    setIsSaving(true);
+    try {
+      await onSave({ ...formData, employeeNo: `${prefix}${existingNumber || String(nextNumber).padStart(3, '0')}` });
+    } catch (error) {
+      setValidationError(error instanceof Error ? error.message : 'Unable to save the employee.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -141,7 +162,7 @@ export default function EmployeeForm({ employee, branches, projects = [], employ
           <h2 className="text-lg sm:text-xl font-bold text-slate-900">
             {employee ? 'Edit Employee' : 'Add New Employee'}
           </h2>
-          <button onClick={onCancel} className="p-1 hover:bg-slate-100 rounded">
+          <button onClick={onCancel} disabled={isSaving} className="p-1 hover:bg-slate-100 rounded">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -362,6 +383,10 @@ export default function EmployeeForm({ employee, branches, projects = [], employ
               </div>
             </div>
             <div>
+              <label htmlFor="employee-date-of-birth" className="block text-xs sm:text-sm font-medium text-slate-700 mb-2">Date of Birth (Optional)</label>
+              <input id="employee-date-of-birth" type="date" name="dateOfBirth" value={formData.dateOfBirth || ''} max={malaysiaDate()} onChange={handleChange} className="w-full px-4 py-2 border border-slate-300 rounded-lg" />
+            </div>
+            <div>
               <label className="block text-xs sm:text-sm font-medium text-slate-700 mb-2">Date of Join <span className="text-red-600" aria-hidden="true">*</span></label>
               <input type="date" name="dateOfJoin" value={formData.dateOfJoin || ''} onChange={handleChange} className="w-full px-4 py-2 border border-slate-300 rounded-lg" />
             </div>
@@ -428,15 +453,17 @@ export default function EmployeeForm({ employee, branches, projects = [], employ
             <button
               type="button"
               onClick={onCancel}
+              disabled={isSaving}
               className="px-4 py-2 border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors text-slate-700 text-sm sm:text-base"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-4 py-2 bg-blue-900 text-white rounded-lg hover:bg-blue-800 transition-colors text-sm sm:text-base"
+              disabled={isSaving}
+              className="px-4 py-2 bg-blue-900 text-white rounded-lg hover:bg-blue-800 transition-colors text-sm sm:text-base disabled:opacity-60"
             >
-              {employee ? 'Update Employee' : 'Add Employee'}
+              {isSaving ? 'Saving...' : employee ? 'Update Employee' : 'Add Employee'}
             </button>
           </div>
         </form>

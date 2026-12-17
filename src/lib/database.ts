@@ -35,6 +35,7 @@ export async function fetchEmployees(): Promise<Employee[]> {
     nationality: emp.nationality || '',
     stateCode: emp.state_code || '',
     dateOfJoin: emp.date_of_join || undefined,
+    dateOfBirth: emp.date_of_birth || undefined,
     inactiveDate: emp.inactive_date || undefined,
     monthlyAllowance: Number(emp.monthly_allowance) || 0,
     gender: emp.gender || '',
@@ -69,6 +70,7 @@ export async function createEmployee(employee: Employee): Promise<boolean> {
       status: employee.status,
       created_date: employee.createdDate || null,
       date_of_join: employee.dateOfJoin || null,
+      ...(employee.dateOfBirth && employee.dateOfBirth !== '-' ? { date_of_birth: employee.dateOfBirth } : {}),
       inactive_date: employee.inactiveDate || null,
       monthly_allowance: employee.monthlyAllowance ?? 0,
       archived_date: employee.archivedDate || null,
@@ -156,7 +158,9 @@ export async function batchCreateEmployees(employees: Employee[]): Promise<Emplo
 }
 
 export async function updateEmployee(id: string, updates: Partial<Employee>): Promise<boolean> {
-  if (!isSupabaseAvailable() || !supabase) return false;
+  if (!isSupabaseAvailable() || !supabase) {
+    throw new Error('Database connection is unavailable. Check the staging Supabase configuration.');
+  }
 
   const dbUpdates: any = {};
   if (updates.employeeNo) dbUpdates.employee_no = updates.employeeNo;
@@ -174,6 +178,9 @@ export async function updateEmployee(id: string, updates: Partial<Employee>): Pr
   if (updates.status) dbUpdates.status = updates.status;
   if (updates.createdDate !== undefined) dbUpdates.created_date = updates.createdDate;
   if (updates.dateOfJoin !== undefined) dbUpdates.date_of_join = updates.dateOfJoin || null;
+  if (updates.dateOfBirth !== undefined) {
+    dbUpdates.date_of_birth = updates.dateOfBirth === '-' ? null : updates.dateOfBirth || null;
+  }
   if (updates.inactiveDate !== undefined) dbUpdates.inactive_date = updates.inactiveDate || null;
   if (updates.paymentStructure !== undefined) dbUpdates.payment_structure = updates.paymentStructure;
   if (updates.monthlyAllowance !== undefined) dbUpdates.monthly_allowance = updates.monthlyAllowance;
@@ -196,7 +203,7 @@ export async function updateEmployee(id: string, updates: Partial<Employee>): Pr
 
   if (error) {
     console.error('Error updating employee:', error);
-    return false;
+    throw new Error(`Unable to update employee in the database: ${error.message}`);
   }
   return true;
 }
@@ -457,18 +464,24 @@ export async function fetchDailyAttendance(employeeId?: string, month?: string):
   let query = supabase
     .from('daily_attendance')
     .select('*')
-    .order('date', { ascending: true });
+    .order('date', { ascending: true })
+    .order('id', { ascending: true });
   if (employeeId) query = query.eq('employee_id', employeeId);
   if (month) {
     const [year, monthNumber] = month.split('-').map(Number);
     const end = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
     query = query.gte('date', `${month}-01`).lte('date', `${month}-${end}`);
   }
-  const { data, error } = await query;
+  const pageSize = 500;
+  const rows = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await query.range(offset, offset + pageSize - 1);
+    if (error) throw new Error("fetchDailyAttendance failed: " + error.message);
+    rows.push(...(data || []));
+    if (!data || data.length < pageSize) break;
+  }
 
-  if (error) throw new Error("fetchDailyAttendance failed: " + error.message);
-
-  return (data || []).map((row: any) => ({
+  return rows.map((row: any) => ({
     id: row.id,
     employeeId: row.employee_id,
     date: row.date,
@@ -671,6 +684,85 @@ export async function saveAdvancePayment(advance: AdvancePayment): Promise<boole
 // PAYROLL RECORDS
 // =============================================
 
+const FINANCE_PAYROLL_STATUSES = new Set(['Paid', 'Bank File Generated']);
+const isFinancePayroll = (payroll: PayrollRecord) => FINANCE_PAYROLL_STATUSES.has(payroll.status);
+
+const payrollToDbRecord = (payroll: PayrollRecord, includeAttendanceSnapshot = false) => ({
+  employee_id: payroll.employeeId,
+  month: payroll.month,
+  basic_salary: payroll.basicSalary,
+  monthly_allowance: payroll.monthlyAllowance || 0,
+  ot_pay: payroll.otPay,
+  rest_day_pay: payroll.restDayPay,
+  public_holiday_pay: payroll.publicHolidayPay,
+  ot_replacement_pay: payroll.otReplacementPay,
+  gross_earnings: payroll.grossEarnings,
+  gross_salary: payroll.grossSalary || payroll.grossEarnings,
+  epf_employee: payroll.epfEmployee,
+  ...(payroll.epfPart ? { epf_part: payroll.epfPart } : {}),
+  epf_employer: payroll.epfEmployer,
+  socso_employee: payroll.socsoEmployee,
+  socso_employer: payroll.socsoEmployer,
+  sip_employee: payroll.sipEmployee,
+  sip_employer: payroll.sipEmployer,
+  skbbk_employee: payroll.skbbkEmployee || 0,
+  skbbk_employer: payroll.skbbkEmployer || 0,
+  reimbursements: payroll.reimbursements || [],
+  uniform_deduction: payroll.uniformDeduction || 0,
+  advance: payroll.advance,
+  salary_deduction: payroll.salaryDeduction,
+  total_deduction: payroll.totalDeduction,
+  net_salary: payroll.netSalary,
+  status: payroll.status,
+  payment_method: payroll.paymentMethod || null,
+  payment_date: payroll.paymentDate || null,
+  payment_reference: payroll.paymentReference || null,
+  manual_adjustment: payroll.manualAdjustment || 0,
+  ...(includeAttendanceSnapshot ? {
+    attendance_snapshot: payroll.attendanceSnapshot || null,
+    daily_attendance_snapshot: payroll.dailyAttendanceSnapshot || [],
+  } : {}),
+});
+
+const dbRecordToPayroll = (pr: any): PayrollRecord => ({
+  employeeId: pr.employee_id,
+  month: pr.month,
+  basicSalary: Number(pr.basic_salary) || 0,
+  monthlyAllowance: Number(pr.monthly_allowance) || 0,
+  otPay: Number(pr.ot_pay) || 0,
+  restDayPay: Number(pr.rest_day_pay) || 0,
+  publicHolidayPay: Number(pr.public_holiday_pay) || 0,
+  otReplacementPay: Number(pr.ot_replacement_pay) || 0,
+  grossEarnings: Number(pr.gross_earnings) || 0,
+  grossSalary: Number(pr.gross_salary) || 0,
+  epfEmployee: Number(pr.epf_employee) || 0,
+  epfPart: ['A', 'C', 'E', 'F'].includes(pr.epf_part) ? pr.epf_part : undefined,
+  epfEmployer: Number(pr.epf_employer) || 0,
+  socsoEmployee: Number(pr.socso_employee) || 0,
+  socsoEmployer: Number(pr.socso_employer) || 0,
+  sipEmployee: Number(pr.sip_employee) || 0,
+  sipEmployer: Number(pr.sip_employer) || 0,
+  skbbkEmployee: Number(pr.skbbk_employee) || 0,
+  skbbkEmployer: Number(pr.skbbk_employer) || 0,
+  reimbursements: typeof pr.reimbursements === 'string' ? JSON.parse(pr.reimbursements) : pr.reimbursements || [],
+  uniformDeduction: Number(pr.uniform_deduction) || 0,
+  advance: Number(pr.advance) || 0,
+  salaryDeduction: Number(pr.salary_deduction) || 0,
+  totalDeduction: Number(pr.total_deduction) || 0,
+  netSalary: FINANCE_PAYROLL_STATUSES.has(pr.status)
+    ? Number(pr.net_salary) || 0
+    : Math.max(0, Number(pr.net_salary) || 0),
+  status: pr.status as PayrollRecord['status'],
+  paymentMethod: pr.payment_method as PayrollRecord['paymentMethod'],
+  paymentDate: pr.payment_date || undefined,
+  paymentReference: pr.payment_reference || undefined,
+  manualAdjustment: Number(pr.manual_adjustment) || 0,
+  attendanceSnapshot: pr.attendance_snapshot || undefined,
+  dailyAttendanceSnapshot: typeof pr.daily_attendance_snapshot === 'string'
+    ? JSON.parse(pr.daily_attendance_snapshot)
+    : pr.daily_attendance_snapshot || undefined,
+});
+
 export async function fetchPayrollRecords(): Promise<PayrollRecord[]> {
   if (!isSupabaseAvailable() || !supabase) throw new Error("Database connection is unavailable.");
 
@@ -681,75 +773,26 @@ export async function fetchPayrollRecords(): Promise<PayrollRecord[]> {
 
   if (error) throw new Error("fetchPayrollRecords failed: " + error.message);
 
-  return data.map(pr => ({
-    employeeId: pr.employee_id,
-    month: pr.month,
-    basicSalary: Number(pr.basic_salary) || 0,
-    monthlyAllowance: Number(pr.monthly_allowance) || 0,
-    otPay: Number(pr.ot_pay) || 0,
-    restDayPay: Number(pr.rest_day_pay) || 0,
-    publicHolidayPay: Number(pr.public_holiday_pay) || 0,
-    otReplacementPay: Number(pr.ot_replacement_pay) || 0,
-    grossEarnings: Number(pr.gross_earnings) || 0,
-    grossSalary: Number(pr.gross_salary) || 0,
-    epfEmployee: Number(pr.epf_employee) || 0,
-    epfEmployer: Number(pr.epf_employer) || 0,
-    socsoEmployee: Number(pr.socso_employee) || 0,
-    socsoEmployer: Number(pr.socso_employer) || 0,
-    sipEmployee: Number(pr.sip_employee) || 0,
-    sipEmployer: Number(pr.sip_employer) || 0,
-    skbbkEmployee: Number(pr.skbbk_employee) || 0,
-    skbbkEmployer: Number(pr.skbbk_employer) || 0,
-    reimbursements: typeof pr.reimbursements === 'string' ? JSON.parse(pr.reimbursements) : pr.reimbursements || [],
-    uniformDeduction: Number(pr.uniform_deduction) || 0,
-    advance: Number(pr.advance) || 0,
-    salaryDeduction: Number(pr.salary_deduction) || 0,
-    totalDeduction: Number(pr.total_deduction) || 0,
-    netSalary: Number(pr.net_salary) || 0,
-    status: pr.status as PayrollRecord['status'],
-    paymentMethod: pr.payment_method as PayrollRecord['paymentMethod'],
-    paymentDate: pr.payment_date || undefined,
-    paymentReference: pr.payment_reference || undefined,
-    manualAdjustment: Number(pr.manual_adjustment) || 0,
-  }));
+  const regularPayrolls = data.map(dbRecordToPayroll);
+  const { data: financeData, error: financeError } = await supabase
+    .from('payroll_records_finance')
+    .select('*')
+    .order('month', { ascending: false });
+  if (financeError) {
+    console.warn('payroll_records_finance is unavailable; using payroll_records only.', financeError.message);
+    return regularPayrolls;
+  }
+  const financePayrolls = (financeData || []).map(dbRecordToPayroll);
+  const financeKeys = new Set(financePayrolls.map(payroll => `${payroll.employeeId}:${payroll.month}`));
+  return [...financePayrolls, ...regularPayrolls.filter(payroll => !financeKeys.has(`${payroll.employeeId}:${payroll.month}`))];
 }
 
 export async function savePayrollRecord(payroll: PayrollRecord): Promise<boolean> {
   if (!isSupabaseAvailable() || !supabase) return false;
 
   const { error } = await supabase
-    .from('payroll_records')
-    .upsert({
-      employee_id: payroll.employeeId,
-      month: payroll.month,
-      basic_salary: payroll.basicSalary,
-      monthly_allowance: payroll.monthlyAllowance || 0,
-      ot_pay: payroll.otPay,
-      rest_day_pay: payroll.restDayPay,
-      public_holiday_pay: payroll.publicHolidayPay,
-      ot_replacement_pay: payroll.otReplacementPay,
-      gross_earnings: payroll.grossEarnings,
-      gross_salary: payroll.grossSalary || payroll.grossEarnings,
-      epf_employee: payroll.epfEmployee,
-      epf_employer: payroll.epfEmployer,
-      socso_employee: payroll.socsoEmployee,
-      socso_employer: payroll.socsoEmployer,
-      sip_employee: payroll.sipEmployee,
-      sip_employer: payroll.sipEmployer,
-      skbbk_employee: payroll.skbbkEmployee || 0,
-      skbbk_employer: payroll.skbbkEmployer || 0,
-      reimbursements: payroll.reimbursements || [],
-      uniform_deduction: payroll.uniformDeduction || 0,
-      advance: payroll.advance,
-      salary_deduction: payroll.salaryDeduction,
-      total_deduction: payroll.totalDeduction,
-      net_salary: payroll.netSalary,
-      status: payroll.status,
-      payment_method: payroll.paymentMethod || null,
-      payment_date: payroll.paymentDate || null,
-      payment_reference: payroll.paymentReference || null,
-      manual_adjustment: payroll.manualAdjustment || 0,
-    }, {
+    .from(isFinancePayroll(payroll) ? 'payroll_records_finance' : 'payroll_records')
+    .upsert(payrollToDbRecord(payroll, isFinancePayroll(payroll)), {
       onConflict: 'employee_id,month'
     });
 
@@ -827,7 +870,9 @@ export async function fetchPayrollSettings(): Promise<PayrollSettings | null> {
     socsoTableData: data.socso_table_data || '',
     eisTableData: data.eis_table_data || '',
     skbbkTableData: data.skbbk_table_data || '',
-    defaultUniformReimbursement: Number(data.default_uniform_reimbursement) || 100,
+    defaultUniformDeduction: data.default_uniform_reimbursement !== undefined && data.default_uniform_reimbursement !== null
+      ? Number(data.default_uniform_reimbursement)
+      : 100,
     annualLeaveProRata: !!data.annual_leave_pro_rata,
     statutoryTableUploaded: !!data.statutory_table_uploaded,
   };
@@ -870,7 +915,7 @@ export async function updatePayrollSettings(settings: Partial<PayrollSettings>):
   if (settings.socsoTableData !== undefined) dbUpdates.socso_table_data = settings.socsoTableData;
   if (settings.eisTableData !== undefined) dbUpdates.eis_table_data = settings.eisTableData;
   if (settings.skbbkTableData !== undefined) dbUpdates.skbbk_table_data = settings.skbbkTableData;
-  if (settings.defaultUniformReimbursement !== undefined) dbUpdates.default_uniform_reimbursement = settings.defaultUniformReimbursement;
+  if (settings.defaultUniformDeduction !== undefined) dbUpdates.default_uniform_reimbursement = settings.defaultUniformDeduction;
   if (settings.annualLeaveProRata !== undefined) dbUpdates.annual_leave_pro_rata = settings.annualLeaveProRata;
   if (settings.statutoryTableUploaded !== undefined) dbUpdates.statutory_table_uploaded = settings.statutoryTableUploaded;
 
@@ -1015,45 +1060,27 @@ export async function deleteAllAdvancePayments(month: string): Promise<boolean> 
 export async function batchSavePayrolls(payrolls: PayrollRecord[]): Promise<boolean> {
   if (!isSupabaseAvailable() || !supabase) return false;
 
-  const dbRecords = payrolls.map(pr => ({
-    employee_id: pr.employeeId,
-    month: pr.month,
-    basic_salary: pr.basicSalary,
-    monthly_allowance: pr.monthlyAllowance || 0,
-    ot_pay: pr.otPay,
-    rest_day_pay: pr.restDayPay,
-    public_holiday_pay: pr.publicHolidayPay,
-    ot_replacement_pay: pr.otReplacementPay,
-    gross_earnings: pr.grossEarnings,
-    gross_salary: pr.grossSalary || pr.grossEarnings,
-    epf_employee: pr.epfEmployee,
-    socso_employee: pr.socsoEmployee,
-    sip_employee: pr.sipEmployee,
-    skbbk_employee: pr.skbbkEmployee || 0,
-    skbbk_employer: pr.skbbkEmployer || 0,
-    advance: pr.advance,
-    salary_deduction: pr.salaryDeduction,
-    total_deduction: pr.totalDeduction,
-    net_salary: pr.netSalary,
-    epf_employer: pr.epfEmployer,
-    socso_employer: pr.socsoEmployer,
-    sip_employer: pr.sipEmployer,
-    status: pr.status,
-    payment_method: pr.paymentMethod || null,
-    payment_date: pr.paymentDate || null,
-    payment_reference: pr.paymentReference || null,
-    manual_adjustment: pr.manualAdjustment || 0,
-  }));
+  const editablePayrolls = payrolls.filter(payroll => !isFinancePayroll(payroll));
+  const financePayrolls = payrolls.filter(isFinancePayroll);
 
-  const { error } = await supabase
-    .from('payroll_records')
-    .upsert(dbRecords, {
+  if (editablePayrolls.length > 0) {
+    const { error } = await supabase.from('payroll_records').upsert(editablePayrolls.map(payroll => payrollToDbRecord(payroll)), {
       onConflict: 'employee_id,month'
     });
+    if (error) {
+      console.error('Error batch saving payrolls:', error);
+      return false;
+    }
+  }
 
-  if (error) {
-    console.error('Error batch saving payrolls:', error);
-    return false;
+  if (financePayrolls.length > 0) {
+    const { error } = await supabase.from('payroll_records_finance').upsert(financePayrolls.map(payroll => payrollToDbRecord(payroll, true)), {
+      onConflict: 'employee_id,month'
+    });
+    if (error) {
+      console.error('Error saving finance payrolls:', error);
+      return false;
+    }
   }
   return true;
 }

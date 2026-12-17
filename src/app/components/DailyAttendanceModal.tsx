@@ -3,7 +3,7 @@ import { X, Save, AlertTriangle, CheckSquare, Square, CheckCircle2, Trash2 } fro
 import { usePayroll } from '../context/PayrollContext';
 import { Employee, DailyAttendance, Branch, Project } from '../context/PayrollContext';
 import { toast } from 'sonner';
-import { isNepaleseEmployee } from '../utils/employeeDayType';
+import { isForeignEmployee, isNepaleseEmployee } from '../utils/employeeDayType';
 
 const STATE_CODES: Record<string, string> = {
   Johor: 'JHR', Kedah: 'KDH', Kelantan: 'KTN', Melaka: 'MLK', 'Negeri Sembilan': 'NSN',
@@ -138,7 +138,7 @@ export default function DailyAttendanceModal({
 
   // Filter employees
   const filteredEmployees = employees.filter(emp => {
-    if (emp.archivedDate) return false;
+    if (emp.archivedDate || emp.status !== 'Active') return false;
     if (!emp.projectId) return false;
     const matchesBranch = selectedBranch === 'ALL' || emp.branchCode === selectedBranch;
     const matchesProject = selectedProject === 'ALL' || emp.projectId === selectedProject;
@@ -158,6 +158,23 @@ export default function DailyAttendanceModal({
         ? { ...record, clockOut: schedule.clockOut }
         : record
     );
+    const syncCalendarHoliday = (record: DailyAttendance): DailyAttendance => {
+      // Refresh a previously saved normal-day record when the current state
+      // holiday calendar says this Malaysian employee has a public holiday.
+      if (recordDayType === 'Public Holiday' && record.dayType === 'Normal Day') {
+        return { ...record, dayType: 'Public Holiday' };
+      }
+      if (recordDayType !== 'Public Holiday' && record.dayType === 'Public Holiday') {
+        return { ...record, dayType: recordDayType };
+      }
+      return record;
+    };
+    const normalizeForeignLeave = (record: DailyAttendance): DailyAttendance => {
+      if (isForeignEmployee(employee) && !['None', 'Unpaid Leave'].includes(record.leaveType)) {
+        return { ...record, leaveType: 'Unpaid Leave', leavePaid: false };
+      }
+      return record;
+    };
     // Check local edits first
     if (edits[empId]) {
       const record = {
@@ -174,13 +191,13 @@ export default function DailyAttendanceModal({
         ...dailyRecords.find(r => r.id === `${empId}_${recordDate}`),
         ...edits[empId]
       };
-      const normalized = normalizeDefaultTimes(record);
+      const normalized = normalizeForeignLeave(syncCalendarHoliday(normalizeDefaultTimes(record)));
       return normalized.leaveType !== 'None' ? { ...normalized, leaveType: normalized.leaveType === 'Rest' ? 'None' : normalized.leaveType, hasOT: false, otHours: 0 } : normalized;
     }
     // Check global state
     const existing = dailyRecords.find(r => r.id === `${empId}_${recordDate}`);
     if (existing) {
-      const withDefaultTimes = normalizeDefaultTimes({ ...schedule, hasOT: existing.hasOT ?? true, ...existing });
+      const withDefaultTimes = normalizeForeignLeave(syncCalendarHoliday(normalizeDefaultTimes({ ...schedule, hasOT: existing.hasOT ?? true, ...existing })));
       return existing.leaveType !== 'None' ? { ...withDefaultTimes, leaveType: existing.leaveType === 'Rest' ? 'None' : existing.leaveType, hasOT: false, otHours: 0 } : withDefaultTimes;
     }
     return {
@@ -217,12 +234,11 @@ export default function DailyAttendanceModal({
     let endMinutes = outHour * 60 + outMinute;
     const startMinutes = inHour * 60 + inMinute;
     if (endMinutes <= startMinutes) endMinutes += 24 * 60;
-    const maxOtHours = (employee?.nationality || '').trim().toLowerCase() === 'malaysian' ? 3 : 4;
     const actualTotal = (endMinutes - startMinutes) / 60;
-    // The payment structure defines the payable daily composition: 8 regular
-    // hours plus 3 OT hours for Malaysian staff, or 4 OT hours for foreigners.
-    const total = Math.min(actualTotal, 8 + maxOtHours);
-    return total > 0 ? { total, overtime: Math.min(maxOtHours, Math.max(0, total - 8)) } : { total: 0, overtime: 0 };
+    // Attendance records reflect the actual clock-in/out span. OT is the time
+    // beyond eight regular hours and is not capped by the default pay structure.
+    const total = Math.max(0, actualTotal);
+    return total > 0 ? { total, overtime: Math.max(0, total - 8) } : { total: 0, overtime: 0 };
   };
 
   const calculateLeaveEligibility = (emp: Employee, leaveType: string) => {
@@ -342,6 +358,11 @@ export default function DailyAttendanceModal({
       
       const record = getRecord(empId);
       const hours = calculateHours(record.clockIn, record.clockOut, emp);
+
+      if (isForeignEmployee(emp) && !['None', 'Unpaid Leave'].includes(record.leaveType)) {
+        record.leaveType = 'Unpaid Leave';
+        record.leavePaid = false;
+      }
       
       if (record.leaveType !== 'None') {
         const eligibility = calculateLeaveEligibility(emp, record.leaveType);
@@ -565,6 +586,7 @@ export default function DailyAttendanceModal({
                 const employeeDayType = record.dayType;
                 const balances = getLeaveBalances(emp);
                 const hours = calculateHours(record.clockIn, record.clockOut, emp);
+                const isOvernight = Boolean(record.clockIn && record.clockOut && record.clockOut <= record.clockIn);
                 
                 let leaveWarning = '';
                 if (record.leaveType !== 'None') {
@@ -621,7 +643,7 @@ export default function DailyAttendanceModal({
                 } else if (record.leaveType === 'Rest') {
                   estPay = 0; // Show 0 for non-working rest day
                 } else if (record.leavePaid || (record.leaveType !== 'Unpaid Leave' && calculateLeaveEligibility(emp, record.leaveType).allowed)) {
-                  estPay = dailyBasic + (activeOt * otRate); // Paid leave is covered by basic salary; OT remains project-rated.
+                  estPay = dailyBasic + (activeOt * otRate); // Paid leave retains the full daily basic pay.
                 } else {
                   // Unpaid leave
                   estPay = (dailyBasic * (1 - duration)) + (activeOt * otRate);
@@ -675,6 +697,7 @@ export default function DailyAttendanceModal({
                         <span className="text-slate-400">to</span>
                         <input type="time" value={record.clockOut || (record.dayType === 'Rest Day' ? '' : '15:00')} onChange={(e) => handleFieldChange(emp.id, 'clockOut', e.target.value)} className="w-28 px-2 py-1.5 border border-slate-300 rounded text-xs" />
                       </div>
+                      {isOvernight && <span className="block mt-1 text-[10px] text-slate-500">Clock out: next day</span>}
                     </td>
                     <td className="px-6 py-3 text-sm whitespace-nowrap">
                       <div className="font-medium text-slate-700">{Math.max(0, hours.total - hours.overtime).toFixed(2)}h + {hours.overtime.toFixed(2)}h OT = {hours.total.toFixed(2)}h</div>
@@ -706,10 +729,12 @@ export default function DailyAttendanceModal({
                           className="w-48 px-3 py-1.5 border border-slate-300 rounded focus:ring-2 focus:ring-blue-500 text-sm"
                         >
                           <option value="None">Working (Present)</option>
-                          <option value="Annual">Annual Leave</option>
-                          <option value="MC">Medical Leave (MC)</option>
-                          <option value="Hospitalization">Hospitalization</option>
-                          <option value="Maternity">Maternity Leave</option>
+                          {!isForeignEmployee(emp) && <>
+                            <option value="Annual">Annual Leave</option>
+                            <option value="MC">Medical Leave (MC)</option>
+                            <option value="Hospitalization">Hospitalization</option>
+                            <option value="Maternity">Maternity Leave</option>
+                          </>}
                           <option value="Unpaid Leave">Unpaid Leave</option>
                         </select>
 
@@ -738,7 +763,6 @@ export default function DailyAttendanceModal({
                             Rest Day
                           </label>
                         )}
-                        
                         {record.leaveType !== 'None' && record.leaveType !== 'Rest' && (
                           <div className="flex items-center gap-2 mt-1">
                             <select
@@ -749,13 +773,15 @@ export default function DailyAttendanceModal({
                               <option value={1}>Full Day</option>
                               <option value={0.5}>Half Day</option>
                             </select>
-                            
                           </div>
                         )}
+
                         <div className="flex items-center justify-between">
                           <div className="text-[10px] text-slate-500 font-medium space-x-2">
-                            <span>AL: {balances.annual}/{balances.annualLimit}</span>
-                            <span>MC: {balances.mc}/{settings.mcDays}</span>
+                            {!isForeignEmployee(emp) && <>
+                              <span>AL: {balances.annual}/{balances.annualLimit}</span>
+                              <span>MC: {balances.mc}/{settings.mcDays}</span>
+                            </>}
                             {record.leaveType === 'Unpaid Leave' && <span className="text-red-500">Unpaid: {balances.unpaid}</span>}
                           </div>
                           {record.leaveType !== 'None' && (

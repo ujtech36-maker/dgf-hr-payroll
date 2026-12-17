@@ -1,8 +1,11 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
-import { getEPFContribution, getSOCSOContribution, getSIPContribution, getContributionSalary, getGrossContributionSalary } from '../utils/contributionTables';
+import { getSOCSOContribution, getSIPContribution, getContributionSalary, getGrossContributionSalary } from '../utils/contributionTables';
+import { calculateEmployeeEpf, getEmployeeEpfPart, type EpfPart } from '../utils/employeeEpf';
 import * as db from '../../lib/database';
-import { employeeDayType, isNepaleseEmployee } from '../utils/employeeDayType';
-import { withEmployeeStatusDate } from '../utils/employeeStatus';
+import { calculateNetPay } from '../../lib/payrollCalculations';
+import { employeeDayType, isForeignEmployee, isNepaleseEmployee } from '../utils/employeeDayType';
+import { malaysiaDate, withEmployeeStatusDate } from '../utils/employeeStatus';
+import { countAbsenceDays, loadPayrollHolidays, missingPayrollDates, payrollAttendance, payrollMonthDays, readManualPayrollHolidays, usesPublicHolidays } from '../utils/payrollAbsences';
 
 const createLocalId = () => {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
@@ -59,6 +62,7 @@ export interface Employee {
   nationality?: string;
   stateCode?: string;
   dateOfJoin?: string;
+  dateOfBirth?: string | null;
   inactiveDate?: string;
   monthlyAllowance?: number;
   gender?: string;
@@ -83,6 +87,7 @@ export interface Attendance {
   publicHolidayHours: number;
   otReplacement: number;
   unpaidDays: number;
+  unattendanceDays?: number;
   mcDays?: number;
   annualLeaveDays?: number;
   hospitalisationDays?: number;
@@ -132,6 +137,11 @@ const LOCKED_ADVANCE_STATUSES: AdvancePayment['status'][] = [
   'Bank File Generated',
 ];
 
+const LOCKED_PAYROLL_STATUSES: PayrollRecord['status'][] = [
+  'Paid',
+  'Bank File Generated',
+];
+
 export interface PayrollRecord {
   employeeId: string;
   month: string;
@@ -144,6 +154,7 @@ export interface PayrollRecord {
   grossEarnings: number;
   grossSalary?: number;
   epfEmployee: number;
+  epfPart?: EpfPart;
   socsoEmployee: number;
   sipEmployee: number;
   skbbkEmployee: number;
@@ -179,6 +190,8 @@ export interface PayrollRecord {
   publicHolidayOtMultiplier?: number;
   daysInMonth?: number;
   statutoryBasis?: number;
+  attendanceSnapshot?: Attendance;
+  dailyAttendanceSnapshot?: DailyAttendance[];
 }
 
 export interface WorkDayRate {
@@ -242,10 +255,10 @@ interface PayrollContextType {
   isLoading: boolean;
   loadError: string | null;
   retryLoad: () => void;
-  addEmployee: (employee: Employee) => void;
+  addEmployee: (employee: Employee) => Promise<boolean>;
   addEmployees: (employees: Employee[]) => Promise<boolean>;
   replaceImportedEmployee: (employee: Employee) => Promise<void>;
-  updateEmployee: (id: string, employee: Partial<Employee>) => void;
+  updateEmployee: (id: string, employee: Partial<Employee>) => Promise<boolean>;
   deleteEmployee: (id: string) => void;
   archiveEmployee: (id: string) => void;
   addBranch: (branch: Branch) => Promise<boolean>;
@@ -259,13 +272,14 @@ interface PayrollContextType {
   deleteDailyAttendance: (ids: string[]) => void;
   emptyAttendanceMonth: (month: string) => Promise<boolean>;
   getMonthlyAttendance: (employeeId: string, month: string) => Attendance;
+  getPayrollAttendanceSummary: (employee: Employee, month: string) => Promise<Attendance>;
   getAdvanceAttendance: (employeeId: string, month: string) => Attendance;
   createAttendanceCycle: (cycle: Omit<AttendanceCycle, 'id' | 'createdDate'>) => void;
   getAttendanceCycle: (month: string, branch?: string) => AttendanceCycle | undefined;
   completeAttendanceCycle: (month: string, branch: string) => void;
   generateAdvances: (month: string, forceRecalculate?: boolean, employeeIds?: string[]) => void;
   createSingleAdvance: (employeeId: string, month: string) => void;
-  regenerateAdvance: (employeeId: string, month: string) => Promise<void>;
+  regenerateAdvance: (employeeId: string, month: string) => Promise<AdvancePayment | undefined>;
   approveAdvance: (employeeId: string, month: string) => void;
   sendAdvancesToFinance: (employeeIds: string[], month: string) => void;
   payAdvance: (employeeId: string, month: string) => void;
@@ -273,7 +287,8 @@ interface PayrollContextType {
   deleteAdvanceRecords: (employeeIds: string[], month: string) => void;
   revertAdvanceMonth: (month: string) => Promise<boolean>;
   revertAdvances: (employeeIds: string[], month: string) => Promise<void>;
-  generatePayroll: (month: string, branchCode?: string, dryRun?: boolean) => PayrollRecord[] | void;
+  generatePayroll: (month: string, branchCode?: string, dryRun?: boolean, employeeId?: string) => Promise<PayrollRecord[]>;
+  regeneratePayroll: (month: string, advancesToRefresh: string[]) => Promise<PayrollRecord[]>;
   finalizePayroll: (employeeId: string, month: string) => void;
   updatePayrollAdjustments: (employeeId: string, month: string, reimbursements: {type: string, amount: number}[], uniformDeduction: number) => void;
   approvePayroll: (employeeId: string, month: string) => void;
@@ -359,6 +374,7 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const [pendingPayrollRefreshMonths, setPendingPayrollRefreshMonths] = useState<string[]>([]);
   const retryLoad = () => {
     setIsLoading(true);
     setLoadError(null);
@@ -439,36 +455,20 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [dailyAttendance, isLoading]);
 
-  const addEmployee = (employee: Employee) => {
+  const addEmployee = async (employee: Employee) => {
     // Auto-set createdDate to today if not provided
     const employeeWithDate = withEmployeeStatusDate({
       ...employee,
       createdDate: employee.createdDate || new Date().toISOString().split('T')[0],
     });
 
-    // Add to state immediately (optimistic update)
-    setEmployees(prevEmployees => {
-      const updated = [employeeWithDate, ...prevEmployees];
-      // Save to localStorage as backup
-      localStorage.setItem('payroll_employees', JSON.stringify(updated));
-      return updated;
+    const saved = await db.createEmployee(employeeWithDate).catch(error => {
+      console.error('Failed to create employee:', error);
+      return false;
     });
-
-    console.log('💾 Saving new employee to database:', employeeWithDate.fullName);
-
-    // Try to save to database
-    db.createEmployee(employeeWithDate)
-      .then((success) => {
-        if (success) {
-          console.log('✅ Employee saved to database:', employeeWithDate.fullName);
-        } else {
-          console.error('❌ Database save failed for employee:', employeeWithDate.fullName);
-        }
-      })
-      .catch(err => {
-        console.error('❌ Failed to create employee in database:', err);
-        console.log('💾 Employee saved to localStorage backup instead');
-      });
+    if (!saved) return false;
+    setEmployees(prevEmployees => [employeeWithDate, ...prevEmployees]);
+    return true;
   };
 
   const addEmployees = async (newEmployees: Employee[]) => {
@@ -500,17 +500,41 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setEmployees(prev => prev.map(existing => existing.id === employee.id ? employee : existing));
   };
 
-  const updateEmployee = (id: string, updates: Partial<Employee>) => {
+  const updateEmployee = async (id: string, updates: Partial<Employee>) => {
+    const employeeBeforeEdit = employees.find(employee => employee.id === id);
+    const epfProfileChanged = !!employeeBeforeEdit &&
+      (['dateOfBirth', 'nationality'] as const)
+        .some(field => updates[field] !== undefined && updates[field] !== (employeeBeforeEdit[field] ?? ''));
     if (updates.status !== undefined) {
-      updates = { ...updates, ...withEmployeeStatusDate({ status: updates.status, inactiveDate: updates.inactiveDate }, employees.find(employee => employee.id === id)) };
+      updates = { ...updates, ...withEmployeeStatusDate({ status: updates.status, inactiveDate: updates.inactiveDate }, employeeBeforeEdit) };
     }
+    const saved = await db.updateEmployee(id, updates).catch(error => {
+      console.error('Failed to update employee:', error);
+      throw error instanceof Error ? error : new Error('Unable to update employee in the database.');
+    });
+    if (!saved) return false;
     setEmployees(prevEmployees => prevEmployees.map(emp => emp.id === id ? { ...emp, ...updates } : emp));
-    console.log('💾 Updating employee in database:', id);
-    db.updateEmployee(id, updates)
-      .then(() => console.log('✅ Employee updated:', id))
-      .catch(err => {
-        console.error('❌ Failed to update employee in database:', err);
+
+    if (epfProfileChanged) {
+      const affectedMonths = new Set(payrolls
+        .filter(payroll => payroll.employeeId === id && !LOCKED_PAYROLL_STATUSES.includes(payroll.status))
+        .map(payroll => payroll.month));
+      affectedMonths.forEach(month => {
+        localStorage.setItem(`needsRecalculation_${month}`, 'true');
+        window.dispatchEvent(new CustomEvent('payrollRecalculationRequired', { detail: { month, employeeId: id } }));
       });
+    }
+    const salaryChanged = (updates.basicSalary !== undefined && updates.basicSalary !== employeeBeforeEdit?.basicSalary) ||
+      (updates.monthlyAllowance !== undefined && updates.monthlyAllowance !== (employeeBeforeEdit?.monthlyAllowance ?? 0));
+    const affectedPayrollMonths = salaryChanged
+      ? Array.from(new Set(payrolls
+        .filter(payroll => payroll.employeeId === id && !['Paid', 'Bank File Generated'].includes(payroll.status))
+        .map(payroll => payroll.month)))
+      : [];
+    if (affectedPayrollMonths.length > 0) {
+      setPendingPayrollRefreshMonths(prev => Array.from(new Set([...prev, ...affectedPayrollMonths])));
+    }
+    return true;
   };
 
   const deleteEmployee = (id: string) => {
@@ -720,7 +744,18 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const employee = employees.find(item => item.id === employeeId);
     employeeDaily.forEach(savedRecord => {
-      const record = { ...savedRecord, dayType: employeeDayType(employee, savedRecord.dayType) };
+      const record = {
+        ...savedRecord,
+        // Older calendar rows may not have these fields. Treat them as a
+        // normal paid attendance record instead of accidentally counting the
+        // day as unpaid and excluding it from advance eligibility.
+        leaveType: savedRecord.leaveType || 'None' as DailyAttendance['leaveType'],
+        leavePaid: savedRecord.leavePaid ?? true,
+        dayType: employeeDayType(employee, savedRecord.dayType),
+        ...(isForeignEmployee(employee) && !['None', 'Unpaid Leave', 'Rest'].includes(savedRecord.leaveType || 'None')
+          ? { leaveType: 'Unpaid Leave' as const, leavePaid: false }
+          : {})
+      };
       const duration = record.duration || 1;
 
       if (record.leaveType !== 'None' && record.leaveType !== 'Rest') {
@@ -800,6 +835,16 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
     db.saveAttendance(newAttendance).catch(err => {
       console.error('Failed to save attendance to database:', err);
     });
+
+    const existingPayroll = payrolls.find(payroll =>
+      payroll.employeeId === newAttendance.employeeId && payroll.month === newAttendance.month
+    );
+    if (existingPayroll && !LOCKED_PAYROLL_STATUSES.includes(existingPayroll.status)) {
+      localStorage.setItem(`needsRecalculation_${newAttendance.month}`, 'true');
+      window.dispatchEvent(new CustomEvent('payrollRecalculationRequired', {
+        detail: { month: newAttendance.month, employeeId: newAttendance.employeeId },
+      }));
+    }
   };
 
   const saveDailyAttendance = (records: DailyAttendance[]) => {
@@ -851,7 +896,23 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     // Auto-create attendance cycle if it doesn't exist for the affected months
+    const payrollRegenerationMonths = Array.from(new Set(
+      records
+        .filter(record => {
+          const payroll = payrolls.find(item =>
+            item.employeeId === record.employeeId && item.month === record.date.slice(0, 7)
+          );
+          return payroll && !LOCKED_PAYROLL_STATUSES.includes(payroll.status);
+        })
+        .map(record => record.date.slice(0, 7))
+    ));
     const affectedMonths = Array.from(new Set(records.map(r => r.date.slice(0, 7))));
+    payrollRegenerationMonths.forEach(targetMonth => {
+      localStorage.setItem(`needsRecalculation_${targetMonth}`, 'true');
+      window.dispatchEvent(new CustomEvent('payrollRecalculationRequired', {
+        detail: { month: targetMonth },
+      }));
+    });
     
     affectedMonths.forEach(targetMonth => {
       const existingCycle = attendanceCycles.find(c => c.month === targetMonth && c.branch === 'ALL');
@@ -961,6 +1022,19 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
         console.error('Failed to mark advance for regeneration after attendance deletion:', err);
       });
     }
+
+    // A deletion changes the payroll inputs just like an attendance edit.
+    // Only editable payrolls should receive the regeneration flag; submitted
+    // finance snapshots remain locked to their original attendance.
+    Array.from(affectedKeys).forEach(key => {
+      const [employeeId, month] = key.split('|');
+      const payroll = payrolls.find(item => item.employeeId === employeeId && item.month === month);
+      if (!payroll || LOCKED_PAYROLL_STATUSES.includes(payroll.status)) return;
+      localStorage.setItem(`needsRecalculation_${month}`, 'true');
+      window.dispatchEvent(new CustomEvent('payrollRecalculationRequired', {
+        detail: { month, employeeId },
+      }));
+    });
   };
 
   const emptyAttendanceMonth = async (month: string) => {
@@ -983,6 +1057,16 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setAttendance(previousAttendance);
       localStorage.setItem('payroll_daily_attendance', JSON.stringify(previousDailyAttendance));
       throw new Error('Unable to empty attendance for this month in the database.');
+    }
+
+    const hasEditablePayroll = payrolls.some(payroll =>
+      payroll.month === month && !LOCKED_PAYROLL_STATUSES.includes(payroll.status)
+    );
+    if (hasEditablePayroll) {
+      localStorage.setItem(`needsRecalculation_${month}`, 'true');
+      window.dispatchEvent(new CustomEvent('payrollRecalculationRequired', {
+        detail: { month },
+      }));
     }
 
     return true;
@@ -1214,6 +1298,7 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...savedDaily,
     ]);
     setAdvances(prev => prev.map(adv => adv.employeeId === employeeId && adv.month === month ? updatedAdvance : adv));
+    return updatedAdvance;
   };
 
   const approveAdvance = (employeeId: string, month: string) => {
@@ -1330,18 +1415,13 @@ export const PayrollProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setAdvances(prev => prev.filter(advance => advance.month !== month || !selectedIds.has(advance.employeeId)));
   };
 
-  const getAgeFromIC = (icNumber: string, currentYear: number) => {
-    if (!icNumber || icNumber.length < 6) return 30; // Default
-    const yyStr = icNumber.substring(0, 2);
-    const yy = parseInt(yyStr, 10);
-    if (isNaN(yy)) return 30;
-    
-const currentYY = currentYear % 100;
-    const yearOfBirth = yy <= currentYY ? 2000 + yy : 1900 + yy;
-    return currentYear - yearOfBirth;
-  };
-
   const getCalculatedAttendance = (employeeId: string, month: string): Attendance => {
+    const financePayroll = payrolls.find(payroll =>
+      payroll.employeeId === employeeId && payroll.month === month &&
+      (payroll.status === 'Paid' || payroll.status === 'Bank File Generated')
+    );
+    if (financePayroll?.attendanceSnapshot) return financePayroll.attendanceSnapshot;
+
     const emp = employees.find(e => e.id === employeeId);
     if (!emp) {
       return {
@@ -1352,8 +1432,6 @@ const currentYY = currentYear % 100;
 
     const empDaily = dailyAttendance.filter(d => d.employeeId === emp.id && d.date.startsWith(month));
     const project = emp.projectId ? projects.find(p => p.id === emp.projectId) : null;
-    const standardOtHoursPerDay = (emp.nationality || '').trim().toLowerCase() === 'malaysian' ? 3 : 4;
-    
     // Calculate from daily records when this employee has them. Do not let a
     // different employee's daily record force this employee to zero: older
     // monthly attendance rows are still valid fallbacks for advance eligibility
@@ -1366,7 +1444,15 @@ const currentYY = currentYear % 100;
       if (empDaily.length > 0) {
 
       empDaily.forEach(savedRecord => {
-        const record = { ...savedRecord, dayType: employeeDayType(emp, savedRecord.dayType) };
+        const record = {
+          ...savedRecord,
+          leaveType: savedRecord.leaveType || 'None' as DailyAttendance['leaveType'],
+          leavePaid: savedRecord.leavePaid ?? true,
+          dayType: employeeDayType(emp, savedRecord.dayType),
+          ...(isForeignEmployee(emp) && !['None', 'Unpaid Leave', 'Rest'].includes(savedRecord.leaveType || 'None')
+            ? { leaveType: 'Unpaid Leave' as const, leavePaid: false }
+            : {})
+        };
         const duration = record.duration || 1;
         if (record.leaveType !== 'None' && record.leaveType !== 'Rest') {
           if (!record.leavePaid) unpaidDays += duration;
@@ -1383,10 +1469,12 @@ const currentYY = currentYear % 100;
           if (record.dayType === 'Rest Day') restDays += duration;
           if (record.dayType === 'Public Holiday') publicHolidays += duration;
         }
-        const recordedOtHours = Math.min(Math.max(Number(record.otHours) || 0, 0), standardOtHoursPerDay);
-        if (record.dayType === 'Normal Day') otHours += recordedOtHours / standardOtHoursPerDay;
-        else if (record.dayType === 'Rest Day') restDayHours += recordedOtHours / standardOtHoursPerDay;
-        else if (record.dayType === 'Public Holiday') publicHolidayHours += recordedOtHours / standardOtHoursPerDay;
+        // Keep the actual recorded OT. The employee's 8+3/8+4 structure only
+        // supplies default times and rates; it must not cap edited attendance.
+        const recordedOtHours = Math.max(Number(record.otHours) || 0, 0);
+        if (record.dayType === 'Normal Day') otHours += recordedOtHours;
+        else if (record.dayType === 'Rest Day') restDayHours += recordedOtHours;
+        else if (record.dayType === 'Public Holiday') publicHolidayHours += recordedOtHours;
       });
       }
 
@@ -1419,6 +1507,7 @@ const currentYY = currentYear % 100;
     if (legacy) {
       const normalDays = legacy.normalDays || legacy.attendanceDays || 0;
       const normalDaysOnly = employeeDayType(emp, 'Rest Day') === 'Normal Day';
+      const foreignEmployee = isForeignEmployee(emp);
       return { 
         employeeId: emp.id, 
         month, 
@@ -1431,10 +1520,10 @@ const currentYY = currentYear % 100;
         publicHolidayHours: normalDaysOnly ? 0 : migrateOt(legacy.publicHolidayHours, 0),
         otReplacement: legacy.otReplacement ?? 0, 
         unpaidDays: legacy.unpaidDays ?? 0, 
-        mcDays: legacy.mcDays ?? 0, 
-        annualLeaveDays: legacy.annualLeaveDays ?? 0, 
-        hospitalisationDays: legacy.hospitalisationDays ?? 0, 
-        maternityDays: legacy.maternityDays ?? 0 
+        mcDays: foreignEmployee ? 0 : legacy.mcDays ?? 0,
+        annualLeaveDays: foreignEmployee ? 0 : legacy.annualLeaveDays ?? 0,
+        hospitalisationDays: foreignEmployee ? 0 : legacy.hospitalisationDays ?? 0,
+        maternityDays: foreignEmployee ? 0 : legacy.maternityDays ?? 0
       };
     }
 
@@ -1444,24 +1533,77 @@ const currentYY = currentYear % 100;
     };
   };
 
-  const generatePayroll = (month: string, branchCode?: string, dryRun: boolean = false): PayrollRecord[] | void => {
+  const buildPayrollAttendanceSummaries = async (
+    month: string,
+    periodEmployees: Employee[],
+    sourceDaily: DailyAttendance[],
+    recordedDatesByEmployee: ReadonlyMap<string, ReadonlySet<string>>,
+  ) => {
+    const today = malaysiaDate();
+    const manualHolidays = readManualPayrollHolidays();
+    const attendanceInputs = periodEmployees.map(employee => ({
+      employee,
+      missingDates: missingPayrollDates(employee, month, recordedDatesByEmployee.get(employee.id) ?? new Set(), today),
+    }));
+    const holidays = attendanceInputs.some(({ employee, missingDates }) =>
+      usesPublicHolidays(employee) && missingDates.some(date => !manualHolidays.has(date))
+    ) ? await loadPayrollHolidays(month.slice(0, 4)) : [];
+    return attendanceInputs.map(({ employee, missingDates }) => {
+      const branch = branches.find(item => item.code === employee.branchCode);
+      const summary = buildMonthlyAttendance(employee.id, month, sourceDaily);
+      const absenceDays = countAbsenceDays(employee, missingDates, branch, holidays, manualHolidays);
+      return { ...summary, unattendanceDays: summary.unpaidDays + absenceDays };
+    });
+  };
+
+  const getPayrollAttendanceSummary = async (employee: Employee, month: string) => {
+    const matchingPayroll = payrolls.find(record => record.employeeId === employee.id && record.month === month);
+    if (matchingPayroll && LOCKED_PAYROLL_STATUSES.includes(matchingPayroll.status)) {
+      return payrollAttendance(matchingPayroll, getMonthlyAttendance(employee.id, month));
+    }
+    const employeeDaily = dailyAttendance.filter(record => record.employeeId === employee.id && record.date.startsWith(`${month}-`));
+    const recordedDates = new Set(employeeDaily.map(record => record.date));
+    const [summary] = await buildPayrollAttendanceSummaries(month, [employee], employeeDaily, new Map([[employee.id, recordedDates]]));
+    return summary;
+  };
+
+  const calculatePayroll = async (
+    month: string,
+    branchCode?: string,
+    employeeId?: string,
+    regeneration?: { savedDaily: DailyAttendance[]; currentAdvances: AdvancePayment[] },
+  ): Promise<PayrollRecord[]> => {
     // ── Step 1: Build attendance from the same daily source used by Attendance/Advance tabs ──
-    const employeesWithAttendance = new Set(dailyAttendance
-      .filter(record => record.date.startsWith(`${month}-`))
-      .map(record => record.employeeId));
-    const monthAttendance: Attendance[] = employees
-      .filter(employee => !employee.archivedDate && employeesWithAttendance.has(employee.id))
-      .map(emp => buildMonthlyAttendance(emp.id, month));
+    const sourceDaily = regeneration?.savedDaily ?? dailyAttendance;
+    const recordedDatesByEmployee = new Map<string, Set<string>>();
+    for (const record of sourceDaily) {
+      if (!record.date.startsWith(`${month}-`)) continue;
+      const recordedDates = recordedDatesByEmployee.get(record.employeeId) ?? new Set<string>();
+      recordedDates.add(record.date);
+      recordedDatesByEmployee.set(record.employeeId, recordedDates);
+    }
+    const existingPayrolls = new Map(payrolls
+      .filter(payroll => payroll.month === month)
+      .map(payroll => [payroll.employeeId, payroll]));
+    const eligibleEmployees = employees
+      .filter(employee => {
+        const existing = existingPayrolls.get(employee.id);
+        return employee.status === 'Active' &&
+          !employee.archivedDate &&
+          projects.some(project => project.id === employee.projectId) &&
+          (!branchCode || employee.branchCode === branchCode) &&
+          (!employeeId || employee.id === employeeId) &&
+          (!existing || !LOCKED_PAYROLL_STATUSES.includes(existing.status)) &&
+          // Existing drafts still need updating if their last attendance entry was deleted.
+          (regeneration ? Boolean(existing) : Boolean(existing) || recordedDatesByEmployee.has(employee.id));
+      });
 
-    const filteredAttendance = branchCode
-      ? monthAttendance.filter(a => employees.find(e => e.id === a.employeeId)?.branchCode === branchCode)
-      : monthAttendance;
+    if (eligibleEmployees.length === 0) return [];
 
-    if (filteredAttendance.length === 0) return [];
+    const monthAttendance = await buildPayrollAttendanceSummaries(month, eligibleEmployees, sourceDaily, recordedDatesByEmployee);
 
     // ── Step 2: Days in the pay month ────────────────────────────────────────
-    const [yearStr, monthStr] = month.split('-');
-    const daysInMonth = new Date(parseInt(yearStr), parseInt(monthStr), 0).getDate();
+    const daysInMonth = payrollMonthDays(month);
 
     // ── Parse pay structure tables from settings ──────────────────────────────
     let eightPlusFourTable: any[] = [];
@@ -1479,21 +1621,16 @@ const currentYY = currentYear % 100;
       };
     };
 
-    let payrollsToSave: PayrollRecord[] = [];
-
-    // Separate calculation from state update to support dryRun
     const calculateNewPayrolls = () => {
-      return filteredAttendance.map(att => {
+      return monthAttendance.map(att => {
         const employee = employees.find(e => e.id === att.employeeId);
-        if (!employee || employee.archivedDate) return null;
-        const existingPayroll = payrolls.find(p => p.employeeId === att.employeeId && p.month === month);
-        const advance = advances.find(a =>
+        if (!employee || employee.status !== 'Active' || employee.archivedDate) return null;
+        const existingPayroll = existingPayrolls.get(att.employeeId);
+        const advance = (regeneration?.currentAdvances ?? advances).find(a =>
           a.employeeId === att.employeeId &&
           a.month === month &&
           ['Approved', 'Sent to Finance', 'Paid', 'Bank File Generated'].includes(a.status)
         );
-        const payrollYear = parseInt(yearStr, 10);
-        const age = getAgeFromIC(employee.icNumber, payrollYear);
 
         // ── Determine pay structure from project ──────────────────────────────
         const project = employee.projectId ? projects.find(p => p.id === employee.projectId) : null;
@@ -1512,8 +1649,7 @@ const currentYY = currentYear % 100;
         const phOtRow = getTableRow(table, 'Public Holiday OT', { hourlyRate: employeeHourlyFallback, multiplier: 3, hours: payStructure === '8+3' ? 3 : 4 });
 
         // ── Step 3: Unpaid days deduction ─────────────────────────────────────
-        // Per flowchart: unpaid = basic / daysInMonth × unpaidDays
-        const unpaidDeduction = dailyRate * att.unpaidDays;
+        const unpaidDeduction = dailyRate * att.unattendanceDays;
 
         // ── Step 4: Calculate all wage components ─────────────────────────────
         // Normal Day OT: attendance hours × saved hourly rate × saved/custom multiplier.
@@ -1540,11 +1676,16 @@ const currentYY = currentYear % 100;
         // Reimbursements & adjustments (preserved from previous generate)
         let reimbursements = existingPayroll?.reimbursements || [];
         
-        let uniformDeduction = existingPayroll?.uniformDeduction || 0;
+        const configuredUniformDeduction = Math.max(0, Number(settings.defaultUniformDeduction) || 0);
+        // When a uniform deduction is already applied, regeneration should pick up
+        // the current company setting. Employees without one remain unchanged.
+        let uniformDeduction = existingPayroll && Number(existingPayroll.uniformDeduction || 0) > 0
+          ? configuredUniformDeduction
+          : Number(existingPayroll?.uniformDeduction || 0);
 
         // Auto-add Uniform deduction if it's their first month and first time generating
         if (employee.createdDate && employee.createdDate.startsWith(month) && !existingPayroll) {
-          uniformDeduction = settings.defaultUniformDeduction || 100;
+          uniformDeduction = configuredUniformDeduction;
         }
         
         const sumReimbursements = reimbursements.reduce((sum, r) => sum + r.amount, 0);
@@ -1554,13 +1695,12 @@ const currentYY = currentYear % 100;
         const grossEarnings = basicSalary + monthlyAllowance + otPay + restDayPay + publicHolidayPay + otReplacementPay + sumReimbursements + manualAdjustment;
 
         // ── Step 6: EPF ───────────────────────────────────────────────────────
-        // Statutory basis follows the final gross for the month after unpaid leave.
+        // EPF is based on basic salary after unpaid-day deduction.
+        const epfContributionBasis = Math.max(0, basicSalary - unpaidDeduction);
+        // SOCSO/SIP continue to use gross earnings after unpaid-day deduction.
         const statutoryBasis = Math.max(0, grossEarnings - unpaidDeduction);
-        const epfBasis = Math.round(statutoryBasis);
-        const epf = getEPFContribution(epfBasis);
-        let epfEmployee = epf.employee;
-        let epfEmployer = epf.employer;
-        if (age >= 60) epfEmployee = 0; // Age 60+: employee exempt, employer still contributes
+        const epfPart = getEmployeeEpfPart(employee, month);
+        const { employee: epfEmployee, employer: epfEmployer } = calculateEmployeeEpf(epfContributionBasis, epfPart, settings);
 
         // ── Step 7: SOCSO / EIS ───────────────────────────────────────────────
         let socsoTableData: any;
@@ -1580,7 +1720,7 @@ const currentYY = currentYear % 100;
 
         // ── Step 8: Total deductions & Net Pay ────────────────────────────────
         const totalDeduction = epfEmployee + socsoEmployee + sipEmployee + (advance?.amount || 0) + unpaidDeduction + uniformDeduction;
-        const netSalary = grossEarnings - totalDeduction;
+        const netSalary = calculateNetPay(grossEarnings, totalDeduction);
 
         // ── Step 9: Anomaly Detection ─────────────────────────────────────────
         const anomalies: string[] = [];
@@ -1590,7 +1730,7 @@ const currentYY = currentYear % 100;
         if (mcDays > mcLimit) anomalies.push(`MC Overage (${mcDays}/${mcLimit} days)`);
 
         if (att.otHours > 104) anomalies.push(`OT Hours Excessive (${att.otHours}h > 104h)`);
-        if (age >= 60) anomalies.push(`EPF Age Exempt (Age ${age})`);
+        if (epfPart === 'E') anomalies.push('Employee EPF Exempt (Part E)');
 
         const prevMonthDate = new Date(month + '-01');
         prevMonthDate.setMonth(prevMonthDate.getMonth() - 1);
@@ -1615,6 +1755,7 @@ const currentYY = currentYear % 100;
           grossEarnings,
           grossSalary: grossEarnings,
           epfEmployee,
+          epfPart,
           socsoEmployee,
           sipEmployee,
           advance: advance?.amount || 0,
@@ -1655,30 +1796,79 @@ const currentYY = currentYear % 100;
           publicHolidayOtMultiplier: phOtMult,
           daysInMonth,
           statutoryBasis,
+          attendanceSnapshot: att,
         };
       }).filter(Boolean) as PayrollRecord[];
     };
 
-    payrollsToSave = calculateNewPayrolls();
+    return calculateNewPayrolls();
+  };
 
-    if (dryRun) {
-      return payrollsToSave;
-    }
-
+  const applyGeneratedPayrolls = (month: string, payrollsToSave: PayrollRecord[]) => {
     setPayrolls(prevPayrolls => {
       const generatedIds = new Set(payrollsToSave.map(payroll => payroll.employeeId));
       const otherPayrolls = prevPayrolls.filter(p => p.month !== month || !generatedIds.has(p.employeeId));
       return [...otherPayrolls, ...payrollsToSave];
     });
+  };
 
-    // Save to database
-    if (payrollsToSave.length > 0) {
-      db.batchSavePayrolls(payrollsToSave).catch(err => {
-        console.error('Failed to save payrolls to database:', err);
-      });
+  const generatePayroll = async (month: string, branchCode?: string, dryRun = false, employeeId?: string): Promise<PayrollRecord[]> => {
+    const payrollsToSave = await calculatePayroll(month, branchCode, employeeId);
+    if (!dryRun && payrollsToSave.length > 0) {
+      if (!await db.batchSavePayrolls(payrollsToSave)) {
+        throw new Error('Unable to save payroll. Please try again.');
+      }
+      applyGeneratedPayrolls(month, payrollsToSave);
     }
     return payrollsToSave;
   };
+
+  const regeneratePayroll = async (month: string, advancesToRefresh: string[]) => {
+    const writes = await Promise.all(pendingAttendanceWrites.current.splice(0));
+    if (writes.some(saved => !saved)) {
+      throw new Error('An attendance change was not saved. Save attendance successfully before regenerating.');
+    }
+
+    const savedDaily = await db.fetchDailyAttendance(undefined, month);
+    const refreshedAdvances = new Map<string, AdvancePayment>();
+    for (const employeeId of advancesToRefresh) {
+      const updated = await regenerateAdvance(employeeId, month);
+      if (updated) refreshedAdvances.set(employeeId, updated);
+    }
+    const currentAdvances = advances.map(advance =>
+      advance.month === month ? refreshedAdvances.get(advance.employeeId) ?? advance : advance
+    );
+    const records = await calculatePayroll(month, undefined, undefined, { savedDaily, currentAdvances });
+    if (records.length === 0) return records;
+    if (!await db.batchSavePayrolls(records)) {
+      throw new Error('Unable to save regenerated payroll. Please try again.');
+    }
+    applyGeneratedPayrolls(month, records);
+    const regeneratedIds = new Set(records.map(record => record.employeeId));
+    const monthlySummaries = records.map(record => buildMonthlyAttendance(record.employeeId, month, savedDaily));
+    setAttendance(prev => [
+      ...prev.filter(record => record.month !== month || !regeneratedIds.has(record.employeeId)),
+      ...monthlySummaries,
+    ]);
+    setDailyAttendance(prev => [
+      ...prev.filter(record => !record.date.startsWith(`${month}-`)),
+      ...savedDaily,
+    ]);
+    return records;
+  };
+
+  // Employee salary edits must flow through the same payroll calculation used
+  // by Payroll Processing and Reporting once the employee state is updated.
+  useEffect(() => {
+    if (pendingPayrollRefreshMonths.length === 0) return;
+    const monthsToRefresh = pendingPayrollRefreshMonths;
+    setPendingPayrollRefreshMonths([]);
+    monthsToRefresh.forEach(month => void generatePayroll(month).catch(error => {
+      console.error('Unable to refresh payroll after an employee update:', error);
+      localStorage.setItem(`needsRecalculation_${month}`, 'true');
+      window.dispatchEvent(new CustomEvent('payrollRecalculationRequired', { detail: { month } }));
+    }));
+  }, [employees, pendingPayrollRefreshMonths]);
 
   const finalizePayroll = (employeeId: string, month: string) => {
     let updatedPayroll: PayrollRecord | null = null;
@@ -1723,7 +1913,12 @@ const currentYY = currentYear % 100;
 
     setPayrolls(prevPayrolls => prevPayrolls.map(p => {
       if (p.employeeId === employeeId && p.month === month) {
-        updatedPayroll = { ...p, status: 'Paid' as const };
+        updatedPayroll = {
+          ...p,
+          status: 'Paid' as const,
+          attendanceSnapshot: payrollAttendance(p, getCalculatedAttendance(employeeId, month)),
+          dailyAttendanceSnapshot: dailyAttendance.filter(record => record.employeeId === employeeId && record.date.startsWith(month)),
+        };
         return updatedPayroll;
       }
       return p;
@@ -1741,7 +1936,12 @@ const currentYY = currentYear % 100;
     const updatedPayrolls: PayrollRecord[] = [];
     setPayrolls(prev => prev.map(payroll => {
       if (payroll.month !== month || !employeeIds.includes(payroll.employeeId)) return payroll;
-      const updated = { ...payroll, status: 'Paid' as const };
+      const updated = {
+        ...payroll,
+        status: 'Paid' as const,
+        attendanceSnapshot: payrollAttendance(payroll, getCalculatedAttendance(payroll.employeeId, month)),
+        dailyAttendanceSnapshot: dailyAttendance.filter(record => record.employeeId === payroll.employeeId && record.date.startsWith(month)),
+      };
       updatedPayrolls.push(updated);
       return updated;
     }));
@@ -1754,6 +1954,7 @@ const currentYY = currentYear % 100;
     let updatedPayroll: PayrollRecord | null = null;
 
     setPayrolls(prevPayrolls => prevPayrolls.map(p => {
+      if (p.employeeId === employeeId && p.month === month && ['Paid', 'Bank File Generated'].includes(p.status)) return p;
       if (p.employeeId === employeeId && p.month === month) {
         updatedPayroll = { ...p, status: 'Draft' as const };
         return updatedPayroll;
@@ -1772,8 +1973,9 @@ const currentYY = currentYear % 100;
     let updatedPayroll: PayrollRecord | null = null;
 
     setPayrolls(prevPayrolls => prevPayrolls.map(p => {
+      if (p.employeeId === employeeId && p.month === month && ['Paid', 'Bank File Generated'].includes(p.status)) return p;
       if (p.employeeId === employeeId && p.month === month) {
-        updatedPayroll = { ...p, ...updates };
+        updatedPayroll = { ...p, ...updates, netSalary: Math.max(0, updates.netSalary ?? p.netSalary) };
         return updatedPayroll;
       }
       return p;
@@ -1811,13 +2013,14 @@ const currentYY = currentYear % 100;
     let updatedRecord: PayrollRecord | null = null;
     
     const newPayrolls = payrolls.map(p => {
+      if (p.employeeId === employeeId && p.month === month && ['Finalized', 'Paid', 'Bank File Generated'].includes(p.status)) return p;
       if (p.employeeId === employeeId && p.month === month) {
         const sumReimbursements = reimbursements.reduce((sum, r) => sum + r.amount, 0);
         const oldSumReimbursements = (p.reimbursements || []).reduce((sum, r) => sum + r.amount, 0);
         
         const newGrossEarnings = p.grossEarnings - oldSumReimbursements + sumReimbursements;
         const newTotalDeduction = p.totalDeduction - (p.uniformDeduction || 0) + uniformDeduction;
-        const newNetSalary = newGrossEarnings - newTotalDeduction;
+        const newNetSalary = calculateNetPay(newGrossEarnings, newTotalDeduction);
 
         const updated = {
           ...p,
@@ -1968,6 +2171,7 @@ const currentYY = currentYear % 100;
         deleteDailyAttendance,
         emptyAttendanceMonth,
         getMonthlyAttendance,
+        getPayrollAttendanceSummary,
         getAdvanceAttendance,
         createAttendanceCycle,
         getAttendanceCycle,
@@ -1983,6 +2187,7 @@ const currentYY = currentYear % 100;
         revertAdvanceMonth,
         revertAdvances,
         generatePayroll,
+        regeneratePayroll,
         finalizePayroll,
         updatePayrollAdjustments,
         approvePayroll,

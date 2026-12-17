@@ -30,9 +30,16 @@ export default function PayslipModal({ employee, payroll, attendance, branch, mo
   const dailyRate = payroll.basicSalary / daysInMonth;
   const hourlyRate = dailyRate / 8;
 
+  const epfBasis = Math.max(0, payroll.basicSalary - payroll.salaryDeduction);
   const statutoryBasis = payroll.statutoryBasis ?? Math.max(0, payroll.grossEarnings - payroll.salaryDeduction);
+  const isForeignEmployee = (employee.nationality || '').trim().toLowerCase() !== 'malaysian';
+  const epfRate = settings.epfPartFEmployee;
+  const epfCalculation = payroll.epfPart === 'F'
+    ? `[${fmt(epfBasis)}] x ${epfRate}% = ${fmt(epfBasis * (epfRate / 100))} (rounded up: RM ${fmt(payroll.epfEmployee)})`
+    : `${payroll.epfPart ? `EPF Part ${payroll.epfPart}` : 'Recorded EPF contribution'}: RM ${fmt(payroll.epfEmployee)}`;
   const project = employee.projectId ? projects.find(p => p.id === employee.projectId) : undefined;
-  const payStructure = payroll.payStructure || project?.payStructure || '8+4';
+  // Payment structure follows the employee nationality, matching payroll generation.
+  const payStructure = isForeignEmployee ? '8+4' : '8+3';
 
   const yearRecords = dailyAttendance.filter(r => r.employeeId === employee.id && r.date.startsWith(yearStr));
   const annualTaken = yearRecords.filter(r => r.leaveType === 'Annual' && r.leavePaid).length;
@@ -131,6 +138,10 @@ export default function PayslipModal({ employee, payroll, attendance, branch, mo
                 <span style={{ width: '50%' }}>Jawatan : <strong>{employee.position}</strong></span>
                 <span style={{ width: '50%' }}>Bank &amp; AC No. : <strong>{employee.bankName ? `${employee.bankName} - ${employee.accountNumber}` : '-'}</strong></span>
               </div>
+              <div style={{ display: 'flex', gap: '40px', marginTop: '3px' }}>
+                <span style={{ width: '50%' }}>Pay Structure : <strong>{payStructure}</strong></span>
+                <span style={{ width: '50%' }}>Normal OT : <strong>{Number(attendance.otHours || 0).toFixed(2)} hrs</strong></span>
+              </div>
             </div>
 
             {/* Main Table */}
@@ -163,7 +174,6 @@ export default function PayslipModal({ employee, payroll, attendance, branch, mo
                     { label: 'MONTHLY ALLOWANCE', amount: payroll.monthlyAllowance || 0 },
                     { label: 'KERJA LEBIH MASA', amount: payroll.otPay },
                     ...(!isNepalese ? [{ label: 'CUTI REHAT', amount: payroll.restDayPay }, { label: 'CUTI AM', amount: payroll.publicHolidayPay }] : []),
-                    { label: 'OT GANTI', amount: payroll.otReplacementPay },
                     ...(payroll.reimbursements || []).map(r => ({ label: r.type.toUpperCase(), amount: r.amount }))
                   ];
 
@@ -236,13 +246,8 @@ export default function PayslipModal({ employee, payroll, attendance, branch, mo
                                   <td style={{ padding: '2px 4px', textAlign: 'right', fontSize: '10px' }}>{(attendance.publicHolidayHours || 0).toFixed(1)}</td>
                                 </tr>
                                 <tr>
-                                  <td style={{ padding: '2px 4px', fontSize: '10px' }}>CUTI TIDAK HADIR</td>
-                                  <td style={{ padding: '2px 4px', textAlign: 'right', fontSize: '10px' }}>{attendance.unpaidDays || 0}</td>
-                                  <td style={{ padding: '2px 4px', textAlign: 'right', fontSize: '10px' }}>-</td>
-                                </tr>
-                                <tr>
-                                  <td style={{ padding: '2px 4px', fontSize: '10px' }}>OT GANTI</td>
-                                  <td style={{ padding: '2px 4px', textAlign: 'right', fontSize: '10px' }}>{attendance.otReplacement || 0}</td>
+                                  <td style={{ padding: '2px 4px', fontSize: '10px' }}>TIDAK HADIR</td>
+                                  <td style={{ padding: '2px 4px', textAlign: 'right', fontSize: '10px' }}>{attendance.unattendanceDays ?? '-'}</td>
                                   <td style={{ padding: '2px 4px', textAlign: 'right', fontSize: '10px' }}>-</td>
                                 </tr>
                               </tbody>
@@ -281,16 +286,16 @@ export default function PayslipModal({ employee, payroll, attendance, branch, mo
                 <tr>
                   <td colSpan={2} style={{ border: '1px solid #000', padding: '4px 6px', verticalAlign: 'top' }}>
                     <div style={{ color: '#1565c0', fontSize: '9px', lineHeight: '1.5' }}>
-                      <strong>Basic :</strong><br />
-                      Gross {fmt(payroll.grossEarnings)} - Unpaid {fmt(payroll.salaryDeduction)} = [{fmt(statutoryBasis)}]<br />
-                      According to EPF contribution table,<br />
+                      <strong>EPF :</strong><br />
+                      Basic {fmt(payroll.basicSalary)} - Unpaid {fmt(payroll.salaryDeduction)} = [{fmt(epfBasis)}]<br />
+                      {epfCalculation}<br />
                       Employee contribution {fmt(payroll.epfEmployee)} + Employer contribution {fmt(payroll.epfEmployer)}
                     </div>
                   </td>
                   <td style={{ border: 'none', padding: 0 }} />
                   <td colSpan={2} style={{ border: '1px solid #000', padding: '4px 6px', verticalAlign: 'top' }}>
                     <div style={{ color: '#c62828', fontSize: '9px', lineHeight: '1.5' }}>
-                      <strong>Gross Salary :</strong><br />
+                      <strong>Socso :</strong><br />
                       {fmt(payroll.grossEarnings)} - Unpaid {fmt(payroll.salaryDeduction)} = [{fmt(statutoryBasis)}]<br />
                       According to SOCSO contribution table,<br />
                       - PERKESO: Employee {fmt(payroll.socsoEmployee)} + Employer {fmt(payroll.socsoEmployer)}<br />
@@ -300,17 +305,6 @@ export default function PayslipModal({ employee, payroll, attendance, branch, mo
                   <td style={{ border: 'none', padding: 0 }} />
                   <td style={{ border: '1px solid #000', padding: '3px 6px' }}></td>
                 </tr>
-
-                {/* Anomaly flags */}
-                {payroll.anomalies && payroll.anomalies.length > 0 && (
-                  <tr>
-                    <td colSpan={5} style={{ border: '1px solid #000', padding: '4px 6px', color: '#b45309', fontSize: '9px' }}>
-                      ⚠ {payroll.anomalies.join(' | ')}
-                    </td>
-                    <td style={{ border: 'none', padding: 0 }} />
-                    <td style={{ border: '1px solid #000', padding: 0 }}></td>
-                  </tr>
-                )}
 
                 {/* Totals row */}
                 <tr style={{ fontWeight: 'bold' }}>
@@ -328,7 +322,7 @@ export default function PayslipModal({ employee, payroll, attendance, branch, mo
               </tbody>
             </table>
 
-            <table style={{ borderCollapse: 'collapse', width: '100%', borderTop: 'none' }}>
+            {!isForeignEmployee && <table style={{ borderCollapse: 'collapse', width: '100%', borderTop: 'none' }}>
               <thead>
                 <tr>
                   <th colSpan={4} style={{ border: '1px solid #000', borderTop: 'none', padding: '4px 6px', background: '#f0f0f0', textAlign: 'left' }}>
@@ -348,7 +342,7 @@ export default function PayslipModal({ employee, payroll, attendance, branch, mo
                   ))}
                 </tr>
               </tbody>
-            </table>
+            </table>}
 
             {/* Footer signatures */}
             <div style={{ border: '1px solid #000', borderTop: 'none', padding: '10px', display: 'flex', justifyContent: 'space-between', marginTop: 0 }}>

@@ -1,8 +1,7 @@
 import { Employee, PayrollRecord, usePayroll } from '../context/PayrollContext';
 import logo from '../../imports/logo-01-1-300x128.png';
-import { getContributionSalary, getGrossContributionSalary } from '../utils/contributionTables';
-import { AlertTriangle } from 'lucide-react';
-import { isNepaleseEmployee } from '../utils/employeeDayType';
+import { isForeignEmployee, isNepaleseEmployee } from '../utils/employeeDayType';
+import { payrollAttendance } from '../utils/payrollAbsences';
 
 interface PayrollPreviewProps {
   employee: Employee;
@@ -11,15 +10,19 @@ interface PayrollPreviewProps {
 
 export default function PayrollPreview({ employee, payroll }: PayrollPreviewProps) {
   const isNepalese = isNepaleseEmployee(employee);
-  const { dailyAttendance, getCalculatedAttendance } = usePayroll();
+  const isForeign = isForeignEmployee(employee);
+  const { dailyAttendance, getCalculatedAttendance, settings } = usePayroll();
+  const displayStatus = payroll.status === 'Paid' || payroll.status === 'Bank File Generated'
+    ? 'Submit to Finance'
+    : payroll.status;
   const monthYear = new Date(payroll.month + '-01').toLocaleDateString('en-MY', {
     month: 'long',
     year: 'numeric',
   });
 
-  const unpaidDays = payroll.salaryDeduction / (payroll.basicSalary / 26);
-  const epfContributionSalary = getContributionSalary(payroll.basicSalary, unpaidDays);
-  const socsoContributionSalary = getGrossContributionSalary(payroll.grossEarnings, unpaidDays, payroll.basicSalary);
+  const attendance = payrollAttendance(payroll, getCalculatedAttendance(employee.id, payroll.month));
+  const epfContributionSalary = Math.max(0, payroll.basicSalary - payroll.salaryDeduction);
+  const socsoContributionSalary = Math.max(0, payroll.grossEarnings - payroll.salaryDeduction);
 
   // Leave Balances calculation
   const year = payroll.month.substring(0, 4);
@@ -29,7 +32,10 @@ export default function PayrollPreview({ employee, payroll }: PayrollPreviewProp
   const mcTaken = yearRecords.filter(r => r.leaveType === 'MC' && r.leavePaid).length;
   const hospTaken = yearRecords.filter(r => r.leaveType === 'Hospitalization' && r.leavePaid).length;
   const matTaken = yearRecords.filter(r => r.leaveType === 'Maternity' && r.leavePaid).length;
-  const unpaidTaken = yearRecords.filter(r => r.leaveType !== 'None' && !r.leavePaid).length;
+  const unpaidTaken = yearRecords.filter(r => {
+    const unsupportedForeignLeave = isForeign && !['None', 'Unpaid Leave', 'Rest'].includes(r.leaveType);
+    return unsupportedForeignLeave || (r.leaveType !== 'None' && !r.leavePaid);
+  }).length;
 
   const leaveBalances = {
     annual: Math.max(0, 8 - annualTaken),
@@ -48,16 +54,16 @@ export default function PayrollPreview({ employee, payroll }: PayrollPreviewProp
         'text-orange-600'
       }`}>
         <div className="text-9xl font-black rotate-[-45deg]">
-          {payroll.status.toUpperCase()}
+          {displayStatus.toUpperCase()}
         </div>
       </div>
 
       {/* LEFT COLUMN: Leave Balances */}
       <div className="flex flex-col gap-6 relative z-10 print:hidden">
-        <div className="bg-slate-50 border border-slate-200 rounded-lg p-5">
+        {!isForeign && <div className="bg-slate-50 border border-slate-200 rounded-lg p-5">
           <h3 className="font-bold text-slate-800 mb-4 pb-2 border-b border-slate-200">Leave Balances</h3>
           <div className="space-y-4">
-            <div>
+            {!isForeign && <><div>
               <div className="flex justify-between text-sm mb-1">
                 <span className="text-slate-600">Annual Leave</span>
                 <span className="font-semibold text-slate-900">{leaveBalances.annual}/8</span>
@@ -93,6 +99,7 @@ export default function PayrollPreview({ employee, payroll }: PayrollPreviewProp
                 <div className="bg-purple-500 h-1.5 rounded-full" style={{ width: `${(leaveBalances.maternity/90)*100}%` }}></div>
               </div>
             </div>
+            </>}
             <div className="pt-3 border-t border-slate-200 mt-2">
               <div className="flex justify-between text-sm">
                 <span className="text-slate-600">Unpaid Taken</span>
@@ -100,14 +107,14 @@ export default function PayrollPreview({ employee, payroll }: PayrollPreviewProp
               </div>
             </div>
           </div>
-        </div>
+        </div>}
 
         {/* Attendance Summary */}
         <div className="bg-slate-50 border border-slate-200 rounded-lg p-5 mt-6">
           <h3 className="font-bold text-slate-800 mb-4 pb-2 border-b border-slate-200">Attendance</h3>
           <div className="space-y-3">
             {(() => {
-              const activeAtt = getCalculatedAttendance(employee.id, payroll.month);
+              const activeAtt = attendance;
               return (
                 <>
                   <div className="flex justify-between text-sm">
@@ -115,14 +122,22 @@ export default function PayrollPreview({ employee, payroll }: PayrollPreviewProp
                     <span className="font-semibold text-slate-900">{activeAtt.attendanceDays} days</span>
                   </div>
                   <div className="flex justify-between text-sm">
+                    <span className="text-slate-600">Unattendance Days</span>
+                    <span className="font-semibold text-slate-900">{activeAtt.unattendanceDays ?? '-'}</span>
+                  </div>
+                  <div className="flex justify-between text-sm">
+                    <span className="text-slate-600">Unpaid Leave Days</span>
+                    <span className="font-semibold text-slate-900">{activeAtt.unpaidDays}</span>
+                  </div>
+                  <div className="flex justify-between text-sm">
                     <span className="text-slate-600">Normal Days</span>
                     <span className="font-semibold text-slate-900">{activeAtt.normalDays} days</span>
                   </div>
                   <div className="flex justify-between text-sm">
-                    <span className="text-slate-600">Normal Day OT</span>
-                    <span className="font-semibold text-slate-900">{activeAtt.normalOtDays} days</span>
+                    <span className="text-slate-600">Normal OT Hours</span>
+                    <span className="font-semibold text-slate-900">{Number(activeAtt.otHours || 0).toFixed(2)} hrs</span>
                   </div>
-                  {!isNepalese && <><div className="flex justify-between text-sm">
+                  {!isForeign && <><div className="flex justify-between text-sm">
                     <span className="text-slate-600">Rest Days</span>
                     <span className="font-semibold text-slate-900">{activeAtt.restDays} days</span>
                   </div>
@@ -140,25 +155,10 @@ export default function PayrollPreview({ employee, payroll }: PayrollPreviewProp
 
       {/* RIGHT COLUMN: Payslip Content */}
       <div className="relative z-10 min-w-0">
-        {/* Anomalies Banner */}
-        {payroll.anomalies && payroll.anomalies.length > 0 && (
-          <div className="mb-6 bg-red-50 border-l-4 border-red-500 p-4 rounded-r-lg flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-            <div>
-              <h4 className="font-bold text-red-800 text-sm mb-1">Anomalies Detected</h4>
-              <ul className="list-disc list-inside text-sm text-red-700">
-                {payroll.anomalies.map((anomaly, idx) => (
-                  <li key={idx}>{anomaly}</li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        )}
-
         {/* Header */}
         <div className="text-center mb-8 border-b-2 border-slate-800 pb-6">
           <div className="mb-4">
-            <img src={logo} alt="Jasa Services & Technology" className="h-16 mx-auto" />
+            {/* <img src={logo} alt="Jasa Services & Technology" className="h-16 mx-auto" /> */}
           </div>
           <h1 className="text-2xl font-bold text-slate-900 mb-2">JASA SERVICES &amp; TECHNOLOGY SDN BHD</h1>
           <p className="text-sm text-slate-600">Company Registration No: 202001234567 (1234567-A)</p>
@@ -227,8 +227,8 @@ export default function PayrollPreview({ employee, payroll }: PayrollPreviewProp
                       <span className="font-medium">RM {(payroll.otPay || 0).toFixed(2)}</span>
                     </div>
                     {(() => {
-                      const att = getCalculatedAttendance(employee.id, payroll.month);
-                      if (isNepalese) return null;
+                      const att = attendance;
+                      if (isForeign) return null;
                       const fallbackHourlyRate = (payroll.basicSalary / 26) / 8;
                       const restDayBasePay = (att.restDays || 0) *
                         (payroll.restDayHoursPerDay || 8) *
@@ -262,10 +262,6 @@ export default function PayrollPreview({ employee, payroll }: PayrollPreviewProp
                         </>
                       );
                     })()}
-                    <div className="flex justify-between">
-                      <span className="text-slate-700">OT Replacement</span>
-                      <span className="font-medium">RM {payroll.otReplacementPay.toFixed(2)}</span>
-                    </div>
                     
                     {payroll.reimbursements && payroll.reimbursements.length > 0 && (
                       <div className="pt-2 border-t border-green-200">
@@ -372,7 +368,7 @@ export default function PayrollPreview({ employee, payroll }: PayrollPreviewProp
               payroll.status === 'Generated' ? 'bg-blue-500' :
               'bg-orange-500'
             }`}>
-              {payroll.status}
+              {displayStatus}
             </div>
           </div>
         </div>
@@ -382,19 +378,22 @@ export default function PayrollPreview({ employee, payroll }: PayrollPreviewProp
           <h4 className="font-semibold text-slate-900 mb-3 text-sm">Contribution Calculation Details:</h4>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
             <div className="bg-blue-50 border-l-4 border-blue-500 p-3">
-              <p className="font-semibold text-blue-900 mb-1">EPF Calculation:</p>
+              <p className="font-semibold text-blue-900 mb-1">EPF :</p>
               <p className="text-blue-800">
-                Basic: RM {(payroll.basicSalary || 0).toFixed(2)}<br />
-                Less Unpaid: RM {payroll.salaryDeduction.toFixed(2)}<br />
-                <strong>Contribution Salary: RM {epfContributionSalary.toFixed(2)}</strong>
+                Basic {(payroll.basicSalary || 0).toFixed(2)} - Unpaid {payroll.salaryDeduction.toFixed(2)} = [{epfContributionSalary.toFixed(2)}]<br />
+                {payroll.epfPart === 'F'
+                  ? <>[{epfContributionSalary.toFixed(2)}] x {settings.epfPartFEmployee}% = {(epfContributionSalary * (settings.epfPartFEmployee / 100)).toFixed(2)} (rounded up: RM {payroll.epfEmployee.toFixed(2)})<br /></>
+                  : <>{payroll.epfPart ? `EPF Part ${payroll.epfPart}` : 'Recorded EPF contribution'}: RM {payroll.epfEmployee.toFixed(2)}<br /></>}
+                Employee contribution {payroll.epfEmployee.toFixed(2)} + Employer contribution {payroll.epfEmployer.toFixed(2)}
               </p>
             </div>
             <div className="bg-red-50 border-l-4 border-red-500 p-3">
-              <p className="font-semibold text-red-900 mb-1">{isNepalese ? 'SOCSO Calculation:' : 'SOCSO & SIP Calculation:'}</p>
+              <p className="font-semibold text-red-900 mb-1">Socso :</p>
               <p className="text-red-800">
-                Gross: RM {(payroll.grossEarnings || 0).toFixed(2)}<br />
-                Less Unpaid: RM {payroll.salaryDeduction.toFixed(2)}<br />
-                <strong>Contribution Salary: RM {socsoContributionSalary.toFixed(2)}</strong>
+                {(payroll.grossEarnings || 0).toFixed(2)} - Unpaid {payroll.salaryDeduction.toFixed(2)} = [{socsoContributionSalary.toFixed(2)}]<br />
+                According to SOCSO contribution table,<br />
+                - PERKESO: Employee {payroll.socsoEmployee.toFixed(2)} + Employer {payroll.socsoEmployer.toFixed(2)}<br />
+                {!isNepalese && <>- SIP: Employee {payroll.sipEmployee.toFixed(2)} + Employer {payroll.sipEmployer.toFixed(2)}</>}
               </p>
             </div>
           </div>
@@ -411,10 +410,6 @@ export default function PayrollPreview({ employee, payroll }: PayrollPreviewProp
             <div>
               <p className="text-slate-600 text-xs">Account Number:</p>
               <p className="font-semibold">{employee.accountNumber}</p>
-            </div>
-            <div>
-              <p className="text-slate-600 text-xs">Payment Method:</p>
-              <p className="font-semibold">{payroll.paymentMethod || 'Bank Transfer'}</p>
             </div>
             {payroll.paymentDate && (
               <div>

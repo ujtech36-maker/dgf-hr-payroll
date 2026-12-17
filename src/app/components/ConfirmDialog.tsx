@@ -9,6 +9,7 @@ interface ConfirmDialogProps {
   cancelText?: string;
   confirmStyle?: 'primary' | 'danger' | 'warning' | 'success' | 'payment';
   warningBox?: string;
+  details?: string[];
 }
 
 export default function ConfirmDialog({
@@ -20,6 +21,7 @@ export default function ConfirmDialog({
   cancelText = 'Cancel',
   confirmStyle = 'primary',
   warningBox,
+  details,
 }: ConfirmDialogProps) {
   const confirmButtonClass =
     confirmStyle === 'danger'
@@ -65,6 +67,11 @@ export default function ConfirmDialog({
             <div className="flex-1">
               <h3 className="text-lg font-semibold text-slate-900 mb-2">{title}</h3>
               <p className="text-slate-600">{message}</p>
+              {details && details.length > 0 && (
+                <ul className="mt-3 list-disc pl-5 space-y-1 text-sm text-slate-700">
+                  {details.map(detail => <li key={detail}>{detail}</li>)}
+                </ul>
+              )}
               {warningBox && (
                 <div className="mt-4 bg-yellow-50 border border-yellow-200 rounded-lg p-3">
                   <p className="text-sm text-yellow-800">{warningBox}</p>

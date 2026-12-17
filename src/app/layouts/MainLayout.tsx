@@ -11,7 +11,6 @@ import {
   FileText,
   Building2,
   Settings,
-  Bell,
   Search,
   ChevronDown,
   BarChart2,
@@ -39,7 +38,6 @@ export default function MainLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const [showUserMenu, setShowUserMenu] = useState(false);
-  const [showNotifications, setShowNotifications] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -166,7 +164,7 @@ export default function MainLayout() {
             })}
           </div>
 
-          <div className={`${!sidebarOpen && 'lg:hidden'}`}>
+          {/* <div className={`${!sidebarOpen && 'lg:hidden'}`}>
             <>
               <div className="mt-4 mb-1.5 px-3 text-xs text-blue-300 uppercase font-semibold">
                 Coming Soon
@@ -187,7 +185,7 @@ export default function MainLayout() {
                 })}
               </div>
             </>
-          </div>
+          </div> */}
         </nav>
 
         <div className={`p-3 border-t border-blue-800 text-xs text-blue-200 ${!sidebarOpen && 'lg:hidden'}`}>
@@ -216,48 +214,8 @@ export default function MainLayout() {
             {/* Center: Empty for clean layout */}
             <div></div>
 
-            {/* Right: Notifications & User */}
+            {/* Right: User */}
             <div className="flex items-center gap-2">
-            <div className="relative">
-              <button
-                onClick={() => setShowNotifications(!showNotifications)}
-                className="relative p-2 hover:bg-slate-100 rounded-lg"
-              >
-                <Bell className="w-5 h-5 text-slate-600" />
-                <span className="absolute top-1 right-1 w-2 h-2 bg-red-500 rounded-full"></span>
-              </button>
-
-              {showNotifications && (
-                <div className="absolute right-0 mt-2 w-80 bg-white rounded-lg shadow-lg border border-slate-200 z-50 max-h-96 overflow-y-auto">
-                  <div className="p-4 border-b border-slate-200">
-                    <h3 className="font-semibold text-slate-900">Notifications</h3>
-                  </div>
-                  <div className="divide-y divide-slate-100">
-                    <div className="p-3 hover:bg-slate-50 cursor-pointer">
-                      <p className="text-sm text-slate-900 font-medium">Payroll Due Reminder</p>
-                      <p className="text-xs text-slate-600 mt-1">Salary payment due on 7th June 2026</p>
-                      <p className="text-xs text-slate-400 mt-1">2 days remaining</p>
-                    </div>
-                    <div className="p-3 hover:bg-slate-50 cursor-pointer">
-                      <p className="text-sm text-slate-900 font-medium">Advance Payment Ready</p>
-                      <p className="text-xs text-slate-600 mt-1">5 employees eligible for advance payment</p>
-                      <p className="text-xs text-slate-400 mt-1">1 hour ago</p>
-                    </div>
-                    <div className="p-3 hover:bg-slate-50 cursor-pointer">
-                      <p className="text-sm text-slate-900 font-medium">Attendance Reminder</p>
-                      <p className="text-xs text-slate-600 mt-1">Please record attendance for 1st-10th period</p>
-                      <p className="text-xs text-slate-400 mt-1">5 hours ago</p>
-                    </div>
-                  </div>
-                  <div className="p-3 border-t border-slate-200">
-                    <button className="text-sm text-blue-600 hover:text-blue-700 w-full text-center">
-                      View All Notifications
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
             <div className="relative">
               <button
                 onClick={() => setShowUserMenu(!showUserMenu)}
@@ -275,11 +233,18 @@ export default function MainLayout() {
 
               {showUserMenu && (
                 <div className="absolute right-0 mt-2 w-48 bg-white rounded-lg shadow-lg border border-slate-200 py-2 z-50">
-                  <button className="w-full px-4 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 flex items-center gap-2">
+                  {/* <button className="w-full px-4 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 flex items-center gap-2">
                     <User className="w-4 h-4" />
                     Profile
-                  </button>
-                  <button className="w-full px-4 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 flex items-center gap-2">
+                  </button> */}
+
+                  <button className="w-full px-4 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 flex items-center gap-2"
+                  onClick={() => {
+                     setShowUserMenu(false);
+                    navigate('/settings');
+                  }
+                  }
+                  >
                     <Settings className="w-4 h-4" />
                     Settings
                   </button>

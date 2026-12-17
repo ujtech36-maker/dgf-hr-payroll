@@ -243,6 +243,7 @@ export default function EmployeeDetailModal({ employee, onClose, onEdit }: Emplo
             </div>
             <div><p className="text-xs sm:text-sm text-slate-600 mb-1">Nationality</p><p className="text-sm sm:text-base font-medium text-slate-900">{employee.nationality || '-'}</p></div>
             <div><p className="text-xs sm:text-sm text-slate-600 mb-1">Date of Join</p><p className="text-sm sm:text-base font-medium text-slate-900">{employee.dateOfJoin || '-'}</p></div>
+            <div><p className="text-xs sm:text-sm text-slate-600 mb-1">Date of Birth</p><p className="text-sm sm:text-base font-medium text-slate-900">{employee.dateOfBirth || '-'}</p></div>
             <div><p className="text-xs sm:text-sm text-slate-600 mb-1">Monthly Allowance</p><p className="text-sm sm:text-base font-medium text-slate-900">RM {Number(employee.monthlyAllowance || 0).toFixed(2)}</p></div>
             <div><p className="text-xs sm:text-sm text-slate-600 mb-1">Gender</p><p className="text-sm sm:text-base font-medium text-slate-900">{employee.gender || '-'}</p></div>
             <div>

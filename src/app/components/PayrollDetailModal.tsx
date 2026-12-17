@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { X, ChevronDown, ChevronUp, AlertTriangle } from 'lucide-react';
+import { X, ChevronDown, ChevronUp } from 'lucide-react';
 import { Employee, PayrollRecord, usePayroll } from '../context/PayrollContext';
 import { getContributionSalary, getGrossContributionSalary } from '../utils/contributionTables';
+import { isForeignEmployee } from '../utils/employeeDayType';
 
 interface PayrollDetailModalProps {
   employee: Employee;
@@ -12,6 +13,7 @@ interface PayrollDetailModalProps {
 export default function PayrollDetailModal({ employee, payroll, onClose }: PayrollDetailModalProps) {
   const { dailyAttendance } = usePayroll();
   const [showCalculationDetails, setShowCalculationDetails] = useState(false);
+  const foreignEmployee = isForeignEmployee(employee);
 
   // Calculate contribution salaries for explanation
   const unpaidDays = payroll.salaryDeduction / (payroll.basicSalary / 26);
@@ -26,7 +28,10 @@ export default function PayrollDetailModal({ employee, payroll, onClose }: Payro
   const mcTaken = yearRecords.filter(r => r.leaveType === 'MC' && r.leavePaid).length;
   const hospTaken = yearRecords.filter(r => r.leaveType === 'Hospitalization' && r.leavePaid).length;
   const matTaken = yearRecords.filter(r => r.leaveType === 'Maternity' && r.leavePaid).length;
-  const unpaidTaken = yearRecords.filter(r => r.leaveType !== 'None' && !r.leavePaid).length;
+  const unpaidTaken = yearRecords.filter(r => {
+    const unsupportedForeignLeave = foreignEmployee && !['None', 'Unpaid Leave', 'Rest'].includes(r.leaveType);
+    return unsupportedForeignLeave || (r.leaveType !== 'None' && !r.leavePaid);
+  }).length;
 
   const leaveBalances = {
     annual: Math.max(0, 8 - annualTaken),
@@ -51,7 +56,7 @@ export default function PayrollDetailModal({ employee, payroll, onClose }: Payro
           <div>
             <h3 className="font-bold text-slate-800 mb-4 pb-2 border-b border-slate-200">Leave Balances</h3>
             <div className="space-y-4">
-              <div>
+              {!foreignEmployee && <><div>
                 <div className="flex justify-between text-sm mb-1">
                   <span className="text-slate-600">Annual Leave</span>
                   <span className="font-semibold text-slate-900">{leaveBalances.annual}/8</span>
@@ -87,6 +92,7 @@ export default function PayrollDetailModal({ employee, payroll, onClose }: Payro
                   <div className="bg-purple-500 h-1.5 rounded-full" style={{ width: `${(leaveBalances.maternity/90)*100}%` }}></div>
                 </div>
               </div>
+              </>}
               <div className="pt-3 border-t border-slate-200 mt-2">
                 <div className="flex justify-between text-sm">
                   <span className="text-slate-600">Unpaid Taken</span>
@@ -121,21 +127,6 @@ export default function PayrollDetailModal({ employee, payroll, onClose }: Payro
               </div>
             </div>
 
-            {/* Anomalies Banner */}
-            {payroll.anomalies && payroll.anomalies.length > 0 && (
-              <div className="bg-red-50 border-l-4 border-red-500 p-4 rounded-r-lg flex items-start gap-3 relative z-10">
-                <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-                <div>
-                  <h4 className="font-bold text-red-800 text-sm mb-1">Anomalies Detected</h4>
-                  <ul className="list-disc list-inside text-sm text-red-700">
-                    {payroll.anomalies.map((anomaly, idx) => (
-                      <li key={idx}>{anomaly}</li>
-                    ))}
-                  </ul>
-                </div>
-              </div>
-            )}
-
             {/* Earnings */}
             <div className="relative z-10">
               <h3 className="font-semibold text-slate-900 mb-2 sm:mb-3 text-sm sm:text-base">Earnings</h3>
@@ -155,10 +146,6 @@ export default function PayrollDetailModal({ employee, payroll, onClose }: Payro
                 <div className="flex justify-between">
                   <span className="text-xs sm:text-sm text-slate-600">Public Holiday Pay</span>
                   <span className="text-xs sm:text-sm font-medium text-slate-900">RM {payroll.publicHolidayPay.toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-xs sm:text-sm text-slate-600">OT Replacement</span>
-                  <span className="text-xs sm:text-sm font-medium text-slate-900">RM {payroll.otReplacementPay.toFixed(2)}</span>
                 </div>
                 
                 {payroll.reimbursements && payroll.reimbursements.length > 0 && (

@@ -1,22 +1,12 @@
-import { useState } from 'react';
-import { usePayroll, Attendance } from '../context/PayrollContext';
-import { Calculator, Edit, Eye, Lock, DollarSign, Save, Download, FileText, Maximize2, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { usePayroll, type Attendance, type Employee } from '../context/PayrollContext';
+import { Calculator, Edit, Eye, Lock, DollarSign, Save, Download, FileText, Maximize2, X, Settings } from 'lucide-react';
 import WorkspaceTabs from './WorkspaceTabs';
 import MultiAttendanceEditor from './MultiAttendanceEditor';
 import PayrollPreview from './PayrollPreview';
 import PayrollAdjustmentsModal from './PayrollAdjustmentsModal';
-import { isNepaleseEmployee } from '../utils/employeeDayType';
-
-interface Employee {
-  nationality?: string;
-  id: string;
-  employeeNo: string;
-  name: string;
-  fullName: string;
-  branchCode: string;
-  bankName: string;
-  accountNumber: string;
-}
+import { isForeignEmployee, isNepaleseEmployee } from '../utils/employeeDayType';
+import type { EpfPart } from '../utils/employeeEpf';
 
 interface PayrollRecord {
   employeeId: string;
@@ -26,13 +16,13 @@ interface PayrollRecord {
   grossSalary: number;
   grossEarnings: number;
   epfEmployee: number;
+  epfPart?: EpfPart;
   socsoEmployee: number;
   sipEmployee: number;
   totalDeduction: number;
   netSalary: number;
   status: string;
   manualAdjustment?: number;
-  projectName?: string;
   payStructure?: string;
   normalOtHourlyRate?: number;
   normalOtMultiplier?: number;
@@ -80,15 +70,40 @@ interface PayrollWorkspaceProps {
   advanceAmount: number;
   onMultiAttendanceSave: (changes: Map<string, Attendance>) => void;
   onMultiRecalculate: () => void;
+  onMultiFinalize: () => void;
+  onMultiExportPDF: () => void;
   onMultiAttendanceCancel: () => void;
 }
 
 export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
+  const { projects, settings, getMonthlyAttendance, getPayrollAttendanceSummary } = usePayroll();
   const isNepalese = isNepaleseEmployee(props.employee);
+  const isForeign = isForeignEmployee(props.employee);
   const [activeTab, setActiveTab] = useState('Employee Details');
   const [bulkEditMode, setBulkEditMode] = useState(false);
   const [showAdjustmentsModal, setShowAdjustmentsModal] = useState(false);
   const [showExpandedPreview, setShowExpandedPreview] = useState(false);
+  const { employee, payroll, editingAttendance, needsRecalculation, selectedMonth } = props;
+  const editableAttendanceEmployee = activeTab === 'Attendance' &&
+    payroll && !['Paid', 'Bank File Generated'].includes(payroll.status) ? employee : undefined;
+  const attendanceRequest = useMemo(() => editableAttendanceEmployee
+    ? { employee: editableAttendanceEmployee, month: selectedMonth, load: getPayrollAttendanceSummary }
+    : null, [editableAttendanceEmployee, selectedMonth, getPayrollAttendanceSummary]);
+  const [attendanceResult, setAttendanceResult] = useState<{ request: object; summary?: Attendance; error?: string } | null>(null);
+  useEffect(() => {
+    if (!attendanceRequest) return;
+    let cancelled = false;
+    const { employee, month, load } = attendanceRequest;
+    load(employee, month).then(summary => {
+      if (!cancelled) setAttendanceResult({ request: attendanceRequest, summary });
+    }).catch(error => {
+      if (!cancelled) setAttendanceResult({
+        request: attendanceRequest,
+        error: error instanceof Error ? error.message : 'Unable to calculate unattendance days.',
+      });
+    });
+    return () => { cancelled = true; };
+  }, [attendanceRequest]);
 
   // Determine mode: single employee or multi-selection
   const isMultiMode = props.selectedEmployees.size > 0 && !props.employee;
@@ -212,7 +227,7 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
               {props.selectedEmployees.size} employees selected for batch payroll operations
             </p>
 
-            <div className="grid grid-cols-3 gap-4 mb-6">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
               <div className="bg-blue-50 p-4 rounded-lg">
                 <p className="text-sm text-blue-600 font-medium">Total Selected</p>
                 <p className="text-2xl font-bold text-blue-900">{props.selectedEmployees.size}</p>
@@ -224,6 +239,10 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
               <div className="bg-orange-50 p-4 rounded-lg">
                 <p className="text-sm text-orange-600 font-medium">Draft</p>
                 <p className="text-2xl font-bold text-orange-900">{draftCount}</p>
+              </div>
+              <div className="bg-emerald-50 p-4 rounded-lg">
+                <p className="text-sm text-emerald-600 font-medium">Submit to Finance</p>
+                <p className="text-2xl font-bold text-emerald-900">{paidCount}</p>
               </div>
             </div>
 
@@ -245,31 +264,19 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
 
           <div className="bg-white rounded-lg shadow p-6">
             <h3 className="font-semibold text-slate-900 mb-4">Batch Actions</h3>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3">
               <button
-                onClick={() => setBulkEditMode(true)}
-                className="px-4 py-2.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-left flex items-center gap-2"
-              >
-                <Edit className="w-4 h-4" />
-                Edit Attendance
-              </button>
-              <button
-                onClick={props.onMultiRecalculate}
-                className="px-4 py-2.5 bg-orange-600 text-white rounded-lg hover:bg-orange-700 transition-colors text-left flex items-center gap-2"
-              >
-                <Calculator className="w-4 h-4" />
-                Recalculate Payroll
-              </button>
-              <button
+                onClick={props.onMultiFinalize}
+                disabled={props.needsRecalculation}
                 className="px-4 py-2.5 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors text-left flex items-center gap-2"
-                disabled
+                title={props.needsRecalculation ? 'Recalculate payroll before finalizing' : 'Finalize selected payroll'}
               >
                 <Lock className="w-4 h-4" />
                 Finalize Payroll
               </button>
               <button
+                onClick={props.onMultiExportPDF}
                 className="px-4 py-2.5 bg-slate-600 text-white rounded-lg hover:bg-slate-700 transition-colors text-left flex items-center gap-2"
-                disabled
               >
                 <Download className="w-4 h-4" />
                 Export PDF
@@ -312,8 +319,16 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
   }
 
   // Single employee mode
-  const { employee, payroll, editingAttendance, needsRecalculation } = props;
-  const activeAttendance = editingAttendance || props.getAttendance(employee!.id);
+  const liveAttendance = attendanceResult?.request === attendanceRequest ? attendanceResult : null;
+  const activeAttendance = editingAttendance || (editableAttendanceEmployee
+    ? liveAttendance?.summary ?? getMonthlyAttendance(editableAttendanceEmployee.id, selectedMonth)
+    : props.getAttendance(employee!.id));
+  const unattendanceLabel = attendanceRequest && !liveAttendance ? 'Calculating...'
+    : liveAttendance?.error ? 'Unavailable'
+    : activeAttendance.unattendanceDays === undefined ? '-' : `${activeAttendance.unattendanceDays} days`;
+  const assignedProject = projects.find(project => project.id === employee?.projectId);
+  const paymentType = employee?.paymentStructure ??
+    (employee?.nationality?.trim().toLowerCase() === 'malaysian' ? '8+3' : '8+4');
 
   if (!payroll) {
     return (
@@ -385,15 +400,11 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                 </div>
                 <div>
                   <p className="text-xs text-slate-600">Project</p>
-                  <p className="text-sm font-semibold text-slate-900">{payroll?.projectName || 'Unassigned'}</p>
+                  <p className="text-sm font-semibold text-slate-900">{assignedProject?.name || 'Unassigned'}</p>
                 </div>
                 <div>
                   <p className="text-xs text-slate-600">Payment Type</p>
-                  <p className="text-sm font-semibold text-slate-900">{payroll?.payStructure || 'Standard'}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-slate-600">Normal OT Rate</p>
-                  <p className="text-sm font-semibold text-slate-900">{payroll?.normalOtMultiplier ? `${payroll.normalOtMultiplier}x` : 'Standard (1.5x)'}</p>
+                  <p className="text-sm font-semibold text-slate-900">{paymentType}</p>
                 </div>
                 <div>
                   <p className="text-xs text-slate-600 mb-1">Status</p>
@@ -443,35 +454,8 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                     Save Attendance
                   </button>
                 </div>
-              ) : (
-                <div className="flex items-center gap-2">
-                  {needsRecalculation && (
-                    <button
-                      onClick={props.onRecalculate}
-                      className="px-3 py-1.5 bg-orange-600 text-white rounded-lg text-sm hover:bg-orange-700"
-                    >
-                      <Calculator className="w-4 h-4 inline mr-1" />
-                      Recalculate Payroll
-                    </button>
-                  )}
-                  <button
-                    onClick={props.onEditAttendance}
-                    className="flex items-center gap-1 px-3 py-1.5 border border-slate-300 rounded-lg text-sm hover:bg-slate-50"
-                  >
-                    <Edit className="w-4 h-4" />
-                    {activeAttendance?.attendanceDays === 0 ? 'Set Attendance' : 'Edit Attendance'}
-                  </button>
-                </div>
-              )}
+              ) : <div />}
             </div>
-
-
-
-            {needsRecalculation && !editingAttendance && (
-              <div className="mb-4 p-3 bg-orange-50 border border-orange-200 rounded-lg text-sm text-orange-800">
-                <strong>Recalculation Required:</strong> Employee allowance or attendance has changed. Click "Recalculate Payroll" to update salary calculations.
-              </div>
-            )}
 
             <div className="grid grid-cols-2 gap-4">
               {editingAttendance ? (
@@ -498,7 +482,7 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                       className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg"
                     />
                   </div>
-                  {!isNepalese && <><div>
+                  {!isForeign && <><div>
                     <label className="text-xs text-slate-600">Rest Days</label>
                     <input
                       type="number"
@@ -543,18 +527,7 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                     />
                   </div>
                   </>}
-                  <div>
-                    <label className="text-xs text-slate-600">OT Replacement</label>
-                    <input
-                      type="number"
-                      min="0"
-                      value={editingAttendance.otReplacement ?? 0}
-                      onChange={(e) => props.onAttendanceChange('otReplacement', parseFloat(e.target.value) || 0)}
-                      className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg"
-                    />
-                  </div>
-
-                  <div>
+                  {!isForeign && <><div>
                     <label className="text-xs text-slate-600">Annual Leave</label>
                     <input
                       type="number"
@@ -593,9 +566,9 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                       onChange={(e) => props.onAttendanceChange('maternityDays', parseFloat(e.target.value) || 0)}
                       className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg"
                     />
-                  </div>
+                  </div></>}
                   <div>
-                    <label className="text-xs text-slate-600">Unpaid Days</label>
+                    <label className="text-xs text-slate-600">Unpaid Leave Days</label>
                     <input
                       type="number"
                       min="0"
@@ -619,8 +592,8 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                       </div>
                       <div>
                         <label className="text-xs text-slate-600">Unattendance Days</label>
-                        <div className="mt-1 w-full px-3 py-2 border border-slate-200 bg-slate-50 rounded-lg text-slate-600">
-                          {Math.max(0, daysInCalendarMonth - (editingAttendance.attendanceDays ?? 0))} days
+                        <div className="mt-1 w-full px-3 py-2 border border-slate-200 bg-slate-50 rounded-lg text-slate-600" title={liveAttendance?.error}>
+                          {unattendanceLabel}
                         </div>
                       </div>
                     </div>
@@ -636,7 +609,7 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                     <p className="text-xs text-slate-600">Normal OT Hours</p>
                     <p className="text-lg font-semibold text-slate-900">{activeAttendance?.otHours?.toFixed(2) || '0.00'} h</p>
                   </div>
-                  {!isNepalese && <><div>
+                  {!isForeign && <><div>
                     <p className="text-xs text-slate-600">Rest Days</p>
                     <p className="text-lg font-semibold text-slate-900">{activeAttendance?.restDays || 0} days</p>
                   </div>
@@ -653,12 +626,7 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                     <p className="text-lg font-semibold text-slate-900">{activeAttendance?.publicHolidayHours?.toFixed(2) || '0.00'} h</p>
                   </div>
                   </>}
-                  <div>
-                    <p className="text-xs text-slate-600">OT Replacement</p>
-                    <p className="text-lg font-semibold text-slate-900">{activeAttendance?.otReplacement || 0} days</p>
-                  </div>
-
-                  <div>
+                  {!isForeign && <><div>
                     <p className="text-xs text-slate-600">Annual Leave</p>
                     <p className="text-lg font-semibold text-slate-900">{activeAttendance?.annualLeaveDays || 0} days</p>
                   </div>
@@ -673,9 +641,9 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                   <div>
                     <p className="text-xs text-slate-600">Maternity</p>
                     <p className="text-lg font-semibold text-slate-900">{activeAttendance?.maternityDays || 0} days</p>
-                  </div>
+                  </div></>}
                   <div>
-                    <p className="text-xs text-slate-600">Unpaid Days</p>
+                    <p className="text-xs text-slate-600">Unpaid Leave Days</p>
                     <p className="text-lg font-semibold text-slate-900">{activeAttendance?.unpaidDays || 0} days</p>
                   </div>
                   <div className="col-span-2 pt-4 border-t border-slate-200 mt-2">
@@ -687,8 +655,8 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                       </div>
                       <div>
                         <p className="text-xs text-slate-600">Unattendance Days</p>
-                        <p className="text-lg font-semibold text-red-600">
-                          {Math.max(0, daysInCalendarMonth - (activeAttendance?.attendanceDays || 0))} days
+                        <p className="text-lg font-semibold text-red-600" aria-live="polite" title={liveAttendance?.error}>
+                          {unattendanceLabel}
                         </p>
                       </div>
                     </div>
@@ -711,21 +679,6 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
               </div>
             ) : (
               <>
-                {/* Anomaly Flags */}
-                {payroll.anomalies && payroll.anomalies.length > 0 && (
-                  <div className="mb-4 bg-amber-50 border border-amber-200 rounded-lg p-3">
-                    <p className="text-xs font-semibold text-amber-800 mb-2 uppercase tracking-wide">⚠ Anomalies Detected</p>
-                    <ul className="space-y-1">
-                      {payroll.anomalies.map((flag, i) => (
-                        <li key={i} className="text-xs text-amber-700 flex items-center gap-1">
-                          <span className="w-1.5 h-1.5 rounded-full bg-amber-500 inline-block" />
-                          {flag}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
                 <div className="grid grid-cols-2 gap-6">
                   {/* Earnings */}
                   <div className="space-y-1">
@@ -749,7 +702,7 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                     </div>
                     {(() => {
                       const fallbackHourlyRate = (payroll.basicSalary / 26) / 8;
-                      if (isNepalese) return null;
+                      if (isForeign) return null;
                       const restDayBasePay = (activeAttendance?.restDays || 0) *
                         (payroll.restDayHoursPerDay || 8) *
                         (payroll.restDayHourlyRate || fallbackHourlyRate) *
@@ -782,12 +735,6 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                         </>
                       );
                     })()}
-                    {payroll.otReplacementPay > 0 && (
-                      <div className="flex items-center justify-between py-1.5 border-b border-slate-100">
-                        <span className="text-sm text-slate-500">OT Replacement (day-off)</span>
-                        <span className="text-sm font-medium text-slate-800">RM {payroll.otReplacementPay.toFixed(2)}</span>
-                      </div>
-                    )}
                     {payroll.reimbursements && payroll.reimbursements.length > 0 && payroll.reimbursements.map((r, i) => (
                       <div key={i} className="flex items-center justify-between py-1.5 border-b border-slate-100">
                         <span className="text-sm text-slate-500">{r.type}</span>
@@ -810,12 +757,16 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
 
                   {/* Deductions */}
                   {(() => {
-                    const dynamicUnpaidDeduction = (payroll.basicSalary / (payroll.daysInMonth || 26)) * (activeAttendance?.unpaidDays || 0);
-                    // Use dynamic if it's > 0 or if the saved payroll has 0 but we have unpaid days
-                    const displayUnpaidDeduction = (activeAttendance?.unpaidDays || 0) > 0 ? dynamicUnpaidDeduction : payroll.salaryDeduction;
-                    
-                    const adjustedTotalDeduction = (payroll.totalDeduction || 0) - (payroll.salaryDeduction || 0) + displayUnpaidDeduction;
-                    const adjustedNetSalary = (payroll.grossEarnings || 0) - adjustedTotalDeduction;
+                    const displayUnpaidDeduction = payroll.salaryDeduction || 0;
+                    const epfContributionFormula = `(${(payroll.basicSalary || 0).toFixed(2)} - ${displayUnpaidDeduction.toFixed(2)})`;
+                    const epfEmployeeRate = payroll.epfPart === 'F'
+                      ? settings.epfPartFEmployee
+                      : payroll.epfPart === 'E'
+                        ? settings.epfPartEEmployee
+                        : payroll.epfPart === 'C'
+                          ? settings.epfPartCEmployee
+                          : settings.epfPartAEmployee;
+                    const grossContributionFormula = `(${(payroll.grossEarnings || 0).toFixed(2)} - ${displayUnpaidDeduction.toFixed(2)})`;
 
                     return (
                       <div className="space-y-1">
@@ -823,28 +774,34 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                         <div className="flex items-center justify-between py-1.5 border-b border-slate-100">
                           <span className="text-sm text-slate-500">
                             EPF (Employee)
-                            <span className="block text-xs text-slate-400">basis: gross - unpaid</span>
+                            <span className="block text-xs text-slate-400">
+                              {`${epfContributionFormula} x ${epfEmployeeRate}%${payroll.epfPart === 'F' ? ' (rounded up)' : ''}`}
+                            </span>
                           </span>
                           <span className="text-sm font-medium text-red-600">RM {(payroll.epfEmployee || 0).toFixed(2)}</span>
                         </div>
                         <div className="flex items-center justify-between py-1.5 border-b border-slate-100">
                           <span className="text-sm text-slate-500">
                             SOCSO (Employee)
-                            <span className="block text-xs text-slate-400">basis: gross - unpaid</span>
+                            <span className="block text-xs text-slate-400">{grossContributionFormula}{' -> '}PERKESO contribution table</span>
                           </span>
                           <span className="text-sm font-medium text-red-600">RM {(payroll.socsoEmployee || 0).toFixed(2)}</span>
                         </div>
                         {!isNepalese && (<div className="flex items-center justify-between py-1.5 border-b border-slate-100">
                           <span className="text-sm text-slate-500">
                             EIS / SIP (Employee)
-                            <span className="block text-xs text-slate-400">basis: gross - unpaid</span>
+                            <span className="block text-xs text-slate-400">{grossContributionFormula}{' -> '}EIS contribution table</span>
                           </span>
                           <span className="text-sm font-medium text-red-600">RM {(payroll.sipEmployee || 0).toFixed(2)}</span>
                         </div>)}
                         <div className="flex items-center justify-between py-1.5 border-b border-slate-100">
                           <span className="text-sm text-slate-500 flex flex-col">
                             Unpaid Days Deduction
-                            <span className="text-xs text-slate-400 block mt-0.5">({payroll.basicSalary} / {payroll.daysInMonth || 26} {activeAttendance?.unpaidDays ? `* ${activeAttendance.unpaidDays} days` : ''})</span>
+                            {activeAttendance.unattendanceDays !== undefined && (
+                              <span className="text-xs text-slate-400 block mt-0.5">
+                                (RM {payroll.basicSalary.toFixed(2)} / {daysInCalendarMonth} × {activeAttendance.unattendanceDays} unattendance days)
+                              </span>
+                            )}
                           </span>
                           <span className="text-sm font-medium text-red-600">RM {displayUnpaidDeduction.toFixed(2)}</span>
                         </div>
@@ -862,30 +819,17 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                         )}
                         <div className="flex items-center justify-between py-1.5 mt-1">
                           <span className="text-sm font-semibold text-slate-700">Total Deductions</span>
-                          <span className="font-bold text-red-600">RM {adjustedTotalDeduction.toFixed(2)}</span>
+                          <span className="font-bold text-red-600">RM {(payroll.totalDeduction || 0).toFixed(2)}</span>
                         </div>
                       </div>
                     );
                   })()}
                 </div>
 
-                {(() => {
-                  const dynamicUnpaidDeduction = (payroll.basicSalary / (payroll.daysInMonth || 26)) * (activeAttendance?.unpaidDays || 0);
-                  const displayUnpaidDeduction = (activeAttendance?.unpaidDays || 0) > 0 ? dynamicUnpaidDeduction : payroll.salaryDeduction;
-                  const adjustedTotalDeduction = (payroll.totalDeduction || 0) - (payroll.salaryDeduction || 0) + displayUnpaidDeduction;
-                  const adjustedNetSalary = (payroll.grossEarnings || 0) - adjustedTotalDeduction;
-
-                  return (
-                    <div className="mt-6 bg-green-50 border border-green-200 rounded-lg p-4">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <p className="text-xs text-green-700 mb-1">Net Salary</p>
-                          <p className="text-3xl font-bold text-green-700">RM {Math.max(0, adjustedNetSalary).toFixed(2)}</p>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })()}
+                <div className="mt-6 bg-green-50 border border-green-200 rounded-lg p-4">
+                  <p className="text-xs text-green-700 mb-1">Net Salary</p>
+                  <p className="text-3xl font-bold text-green-700">RM {(payroll.netSalary || 0).toFixed(2)}</p>
+                </div>
 
                 {/* Employer Contributions (informational) */}
                 <div className="mt-4 bg-slate-50 rounded-lg p-3 border border-slate-200">
@@ -916,13 +860,15 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
                       <Eye className="w-4 h-4" />
                       Preview Payslip
                     </button>
-                    <button
-                      onClick={() => setShowAdjustmentsModal(true)}
-                      className="flex items-center gap-2 px-4 py-2 border border-blue-200 bg-blue-50 text-blue-700 rounded-lg hover:bg-blue-100 transition-colors"
-                    >
-                      <Edit className="w-4 h-4" />
-                      Adjustments
-                    </button>
+                    {!['Finalized', 'Paid', 'Bank File Generated'].includes(payroll.status) && (
+                      <button
+                        onClick={() => setShowAdjustmentsModal(true)}
+                        className="flex items-center gap-2 px-4 py-2 border border-blue-200 bg-blue-50 text-blue-700 rounded-lg hover:bg-blue-100 transition-colors"
+                      >
+                        <Edit className="w-4 h-4" />
+                        Adjustments
+                      </button>
+                    )}
 
                     {payroll.status === 'Draft' && (
                       <button
@@ -970,14 +916,7 @@ export default function PayrollWorkspace(props: PayrollWorkspaceProps) {
             <div className="flex items-center justify-between mb-4">
               <h3 className="font-semibold text-slate-900">Payslip Preview</h3>
               <div className="flex gap-2">
-                <button
-                  onClick={props.onRecalculate}
-                  className="flex items-center gap-2 px-4 py-2 bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200"
-                >
-                  <Calculator className="w-4 h-4" />
-                  Recalculate
-                </button>
-                {props.onAdjustments && (
+                {props.onAdjustments && payroll?.status && !['Finalized', 'Paid', 'Bank File Generated'].includes(payroll.status) && (
                   <button
                     onClick={() => setShowAdjustmentsModal(true)}
                     className="flex items-center gap-2 px-4 py-2 bg-blue-100 text-blue-700 rounded-lg hover:bg-blue-200 transition-colors"

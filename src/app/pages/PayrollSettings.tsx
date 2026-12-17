@@ -684,7 +684,7 @@ export default function PayrollSettings() {
               <div>
                 <p className="font-medium">Gross Earnings (Pendapatan):</p>
                 <p className="font-mono text-xs bg-blue-100 px-2 py-1 rounded mt-1 break-words">
-                  Basic Salary + Monthly Allowance + OT Pay + Rest Day Pay + Public Holiday Pay + OT Replacement + Reimbursements + Manual Adjustments
+                  Basic Salary + Monthly Allowance + OT Pay + Rest Day Pay + Public Holiday Pay + Reimbursements + Manual Adjustments
                 </p>
                 <p className="text-xs text-blue-700 mt-1">
                   Reimbursements include standard allowances.
@@ -693,19 +693,10 @@ export default function PayrollSettings() {
               <div>
                 <p className="font-medium">Employee Deductions (Potongan):</p>
                 <p className="font-mono text-xs bg-blue-100 px-2 py-1 rounded mt-1 break-words">
-                  EPF ({formData.epfRate}%) + SOCSO ({formData.socsoEmployee}%) + SIP ({formData.sipRate}%) + SKBBK + Advance + Uniform + Unpaid Days
+                  EPF + SOCSO + SIP + Advance + Uniform + Unpaid Days
                 </p>
                 <p className="text-xs text-blue-700 mt-1">
-                  SKBBK and statutory deductions are automatically matched from their respective tables based on total eligible wages. The Default Uniform Deduction applies to new employees.
-                </p>
-              </div>
-              <div>
-                <p className="font-medium">Unpaid Day Deduction Formula:</p>
-                <p className="font-mono text-xs bg-blue-100 px-2 py-1 rounded mt-1">
-                  Unpaid Days × (Basic Salary ÷ 26 working days)
-                </p>
-                <p className="text-xs text-blue-700 mt-1">
-                  Example: 2 days × RM{(formData.basicSalary / 26).toFixed(2)} = RM{(2 * formData.basicSalary / 26).toFixed(2)}
+                  Statutory deductions are automatically matched from their respective tables based on total eligible wages. The Default Uniform Deduction applies to new employees.
                 </p>
               </div>
               <div>

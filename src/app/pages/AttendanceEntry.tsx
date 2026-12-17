@@ -1,8 +1,7 @@
 import { useState, useEffect } from 'react';
 import { usePayroll, Attendance, AttendanceCycle } from '../context/PayrollContext';
-import { Plus, List, Calendar, Download, Search, CheckSquare, Square, Edit, Eye, Save, Calculator, Lock, FileDown, X, Clock, Printer, AlertTriangle, Trash2 } from 'lucide-react';
+import { Plus, List, Calendar, Download, Search, CheckSquare, Square, Edit, Eye, Save, Calculator, Lock, FileDown, X, Clock, Printer, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
-import { useBlocker } from 'react-router-dom';
 import ConfirmDialog from '../components/ConfirmDialog';
 import MonthPicker, { formatMonthDisplay } from '../components/MonthPicker';
 import CreateAttendanceCycleModal from '../components/CreateAttendanceCycleModal';
@@ -10,6 +9,7 @@ import AttendanceCycleList from '../components/AttendanceCycleList';
 import AttendancePreviewModal from '../components/AttendancePreviewModal';
 import CalendarAttendance from '../components/CalendarAttendance';
 import EmployeeTimesheet from '../components/EmployeeTimesheet';
+import { isForeignEmployee } from '../utils/employeeDayType';
 
 export default function AttendanceEntry() {
   const {
@@ -18,6 +18,7 @@ export default function AttendanceEntry() {
     attendance,
     dailyAttendance,
     advances,
+    payrolls,
     settings,
     saveAttendance,
     generateAdvances,
@@ -39,7 +40,6 @@ export default function AttendanceEntry() {
   const [selectedEmployees, setSelectedEmployees] = useState<Set<string>>(new Set());
   const [editingEmployeeId, setEditingEmployeeId] = useState<string | null>(null);
   const [editingAttendance, setEditingAttendance] = useState<Partial<Attendance> | null>(null);
-  const [needsRecalculation, setNeedsRecalculationState] = useState(false);
   const [showCreateCycleModal, setShowCreateCycleModal] = useState(false);
   const [previewCycle, setPreviewCycle] = useState<AttendanceCycle | null>(null);
   const [previewMode, setPreviewMode] = useState<'view' | 'edit'>('view');
@@ -50,15 +50,17 @@ export default function AttendanceEntry() {
   const [bulkEditData, setBulkEditData] = useState<Record<string, Partial<Attendance>>>({});
   const [previewEmployeeId, setPreviewEmployeeId] = useState<string | null>(null);
   const [modifiedEmployees, setModifiedEmployeesState] = useState<Set<string>>(new Set());
-  const [showNavigationDialog, setShowNavigationDialog] = useState(false);
   const [showTimesheet, setShowTimesheet] = useState(false);
   const [showEmptyMonthConfirm, setShowEmptyMonthConfirm] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const employeesPerPage = 10;
 
-  // Wrapper to persist needsRecalculation to localStorage
+  const hasEditablePayroll = (employeeId: string, month: string) => {
+    const payroll = payrolls.find(item => item.employeeId === employeeId && item.month === month);
+    return Boolean(payroll && !['Paid', 'Bank File Generated'].includes(payroll.status));
+  };
+
   const setNeedsRecalculation = (value: boolean) => {
-    setNeedsRecalculationState(value);
     if (value) {
       localStorage.setItem(`needsRecalculation_${selectedMonth}`, 'true');
     } else {
@@ -79,30 +81,10 @@ export default function AttendanceEntry() {
     });
   };
 
-  // Block navigation when there's pending recalculation
-  const blocker = useBlocker(
-    ({ currentLocation, nextLocation }) =>
-      needsRecalculation && currentLocation.pathname !== nextLocation.pathname
-  );
-
-  // Show navigation dialog when blocker is triggered
-  useEffect(() => {
-    if (blocker.state === 'blocked') {
-      setShowNavigationDialog(true);
-    }
-  }, [blocker.state]);
-
-  // Load persisted recalculation state when component mounts or month changes
+  // Load tracked attendance edits when the selected month changes.
   useEffect(() => {
     const loadPersistedState = () => {
-      const savedNeedsRecalculation = localStorage.getItem(`needsRecalculation_${selectedMonth}`);
       const savedModifiedEmployees = localStorage.getItem(`modifiedEmployees_${selectedMonth}`);
-
-      if (savedNeedsRecalculation === 'true') {
-        setNeedsRecalculationState(true);
-      } else {
-        setNeedsRecalculationState(false);
-      }
 
       if (savedModifiedEmployees) {
         try {
@@ -125,7 +107,7 @@ export default function AttendanceEntry() {
 
     // Listen for storage events (when localStorage is changed from different tab)
     const handleStorageChange = (e: StorageEvent) => {
-      if (e.key === `needsRecalculation_${selectedMonth}` || e.key === `modifiedEmployees_${selectedMonth}`) {
+      if (e.key === `modifiedEmployees_${selectedMonth}`) {
         loadPersistedState();
       }
     };
@@ -150,7 +132,7 @@ export default function AttendanceEntry() {
 
   const filteredEmployees = employees.filter(emp => {
     // Exclude archived employees
-    if (emp.archivedDate) return false;
+    if (emp.archivedDate || emp.status !== 'Active') return false;
     // Only show employees created in or before the selected month (compare year-month only)
     if (emp.createdDate) {
       const empYearMonth = emp.createdDate.substring(0, 7); // '2026-05'
@@ -227,11 +209,18 @@ export default function AttendanceEntry() {
       // Save directly to database
       saveAttendance(attendanceData);
 
-      setModifiedEmployees(prev => new Set(prev).add(editingEmployeeId));
+      const payrollCanRegenerate = hasEditablePayroll(editingEmployeeId, selectedMonth);
+      if (payrollCanRegenerate) {
+        setModifiedEmployees(prev => new Set(prev).add(editingEmployeeId));
+        setNeedsRecalculation(true);
+      }
       setEditingEmployeeId(null);
       setEditingAttendance(null);
-      setNeedsRecalculation(true);
-      toast.success('Attendance saved! Click Recalculate to update payroll.');
+      toast.success(
+        payrollCanRegenerate
+          ? 'Attendance saved. Regenerate Payroll in Payroll Processing to apply the changes.'
+          : 'Attendance saved. This employee payroll is locked and was not changed.'
+      );
     }
   };
 
@@ -248,41 +237,23 @@ export default function AttendanceEntry() {
     setRecalculateConfirm(true);
   };
 
-  const confirmRecalculate = () => {
+  const confirmRecalculate = async () => {
     // Generate/update advance payments based on new attendance
     generateAdvances(selectedMonth, true); // forceRecalculate = true
 
     // Generate/update payroll which includes the updated advance deductions
-    generatePayroll(selectedMonth, selectedBranch !== 'ALL' ? selectedBranch : undefined);
+    try {
+      await generatePayroll(selectedMonth, selectedBranch !== 'ALL' ? selectedBranch : undefined);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to recalculate payroll.');
+      return;
+    }
 
     // Clear state after successful recalculation
     setNeedsRecalculation(false);
     setRecalculateConfirm(false);
     setModifiedEmployees(new Set()); // Clear modified tracking after recalculation
     toast.success('Attendance saved and payroll recalculated successfully.');
-  };
-
-  const handleRecalculateAndNavigate = () => {
-    confirmRecalculate();
-    setShowNavigationDialog(false);
-    if (blocker.state === 'blocked') {
-      blocker.proceed();
-    }
-  };
-
-  const handleLeaveWithoutRecalculation = () => {
-    // Just leave without recalculation - keep the data saved and recalculate button visible
-    setShowNavigationDialog(false);
-    if (blocker.state === 'blocked') {
-      blocker.proceed();
-    }
-  };
-
-  const handleStayOnPage = () => {
-    setShowNavigationDialog(false);
-    if (blocker.state === 'blocked') {
-      blocker.reset();
-    }
   };
 
   const handleBulkEdit = () => {
@@ -340,17 +311,22 @@ export default function AttendanceEntry() {
       saveAttendance(attendanceData);
     });
 
+    const editableModifiedIds = modifiedIds.filter(id => hasEditablePayroll(id, selectedMonth));
     setModifiedEmployees(prev => {
       const newSet = new Set(prev);
-      modifiedIds.forEach(id => newSet.add(id));
+      editableModifiedIds.forEach(id => newSet.add(id));
       return newSet;
     });
 
     setShowBulkEditModal(false);
     setBulkEditData({});
     setSelectedEmployees(new Set());
-    setNeedsRecalculation(true);
-    toast.success(`Attendance saved for ${Object.keys(bulkEditData).length} employee(s). Click Recalculate to update advance & payroll.`);
+    if (editableModifiedIds.length > 0) setNeedsRecalculation(true);
+    toast.success(
+      editableModifiedIds.length > 0
+        ? `Attendance saved for ${modifiedIds.length} employee(s). Regenerate Payroll in Payroll Processing to apply the changes.`
+        : 'Attendance saved. Locked payrolls were not changed.'
+    );
   };
 
   const handleBulkSaveAttendance = () => {
@@ -362,12 +338,17 @@ export default function AttendanceEntry() {
     setSelectedEmployees(new Set());
   };
 
-  const handleBulkRecalculate = () => {
+  const handleBulkRecalculate = async () => {
     if (selectedEmployees.size === 0) {
       toast.error('Please select employees.');
       return;
     }
-    generatePayroll(selectedMonth, selectedBranch !== 'ALL' ? selectedBranch : undefined);
+    try {
+      await generatePayroll(selectedMonth, selectedBranch !== 'ALL' ? selectedBranch : undefined);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to recalculate payroll.');
+      return;
+    }
     toast.success('Payroll recalculated successfully.');
     setSelectedEmployees(new Set());
   };
@@ -448,14 +429,19 @@ export default function AttendanceEntry() {
     });
 
     // Mark employees as modified
+    const editableUpdateIds = Object.keys(updates).filter(id => hasEditablePayroll(id, previewCycle!.month));
     setModifiedEmployees(prev => {
       const newSet = new Set(prev);
-      Object.keys(updates).forEach(id => newSet.add(id));
+      editableUpdateIds.forEach(id => newSet.add(id));
       return newSet;
     });
 
-    setNeedsRecalculation(true);
-    toast.success('Attendance saved. Click Recalculate to update advance & payroll.');
+    if (editableUpdateIds.length > 0) setNeedsRecalculation(true);
+    toast.success(
+      editableUpdateIds.length > 0
+        ? 'Attendance saved. Regenerate Payroll in Payroll Processing to apply the changes.'
+        : 'Attendance saved. Locked payrolls were not changed.'
+    );
   };
 
   const currentCycle = getAttendanceCycle(selectedMonth, selectedBranch === 'ALL' ? undefined : selectedBranch);
@@ -482,7 +468,7 @@ export default function AttendanceEntry() {
           <p className="text-sm md:text-base text-slate-600 mt-1">Manage employee attendance and work hours</p>
         </div>
         <div className="flex items-center gap-2">
-          <button
+          {/* <button
             onClick={() => setActiveView('entry')}
             className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${
               activeView === 'entry'
@@ -492,7 +478,7 @@ export default function AttendanceEntry() {
           >
             <Calendar className="w-4 h-4" />
             Attendance Entry
-          </button>
+          </button> */}
           <button
             onClick={() => setShowTimesheet(true)}
             className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-white text-blue-900 border border-blue-200 hover:bg-blue-50"
@@ -602,6 +588,7 @@ export default function AttendanceEntry() {
       {editingEmployeeId && editingAttendance && (() => {
         const employee = employees.find(e => e.id === editingEmployeeId);
         if (!employee) return null;
+        const foreignEmployee = isForeignEmployee(employee);
 
         // Calculate advance eligibility based on attendance days
         const attendanceDays = editingAttendance.attendanceDays || 0;
@@ -760,7 +747,7 @@ export default function AttendanceEntry() {
                 </div>
 
                 {/* Leave Records Grid placed beneath the table */}
-                <div className="mt-8">
+                {!foreignEmployee && <div className="mt-8">
                   <h4 className="text-sm font-semibold text-slate-900 mb-4 flex items-center gap-2">
                     <CalendarDays className="w-4 h-4 text-slate-500" />
                     Leave Records
@@ -830,7 +817,7 @@ export default function AttendanceEntry() {
                       </div>
                     </div>
                   </div>
-                </div>
+                </div>}
               </div>
 
               {/* Footer */}
@@ -1786,81 +1773,6 @@ export default function AttendanceEntry() {
         </div>
       )}
 
-      {/* Navigation Confirmation Dialog */}
-      {showNavigationDialog && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-[70] p-4">
-          <div className="bg-white rounded-lg shadow-xl max-w-md w-full">
-            <div className="flex items-center justify-between p-6 border-b border-slate-200">
-              <div className="flex items-center gap-3">
-                <div className="p-2 bg-orange-100 rounded-lg">
-                  <AlertTriangle className="w-5 h-5 text-orange-600" />
-                </div>
-                <div>
-                  <h2 className="text-lg font-semibold text-slate-900">Unsaved Changes</h2>
-                  <p className="text-sm text-slate-600 mt-1">
-                    You have pending recalculation
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="p-6 space-y-4">
-              <div className="bg-orange-50 border border-orange-200 rounded-lg p-4">
-                <p className="text-sm text-orange-800">
-                  Attendance data has been modified but payroll has not been recalculated yet.
-                  What would you like to do?
-                </p>
-              </div>
-
-              {modifiedEmployees.size > 0 && (
-                <div>
-                  <p className="text-sm text-slate-700 font-medium mb-2">
-                    {modifiedEmployees.size} employee{modifiedEmployees.size > 1 ? 's' : ''} modified
-                  </p>
-                  <div className="max-h-32 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-200">
-                    {Array.from(modifiedEmployees).slice(0, 5).map((empId) => {
-                      const employee = employees.find(e => e.id === empId);
-                      if (!employee) return null;
-                      return (
-                        <div key={empId} className="p-2 text-sm text-slate-600">
-                          {employee.fullName} ({employee.employeeNo})
-                        </div>
-                      );
-                    })}
-                    {modifiedEmployees.size > 5 && (
-                      <div className="p-2 text-xs text-slate-500 italic">
-                        ... and {modifiedEmployees.size - 5} more
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-col gap-3 p-6 border-t border-slate-200 bg-slate-50">
-              <button
-                onClick={handleRecalculateAndNavigate}
-                className="flex items-center justify-center gap-2 px-4 py-2.5 bg-green-600 text-white rounded-lg hover:bg-green-700 font-medium"
-              >
-                <Calculator className="w-4 h-4" />
-                Recalculate & Leave
-              </button>
-              <button
-                onClick={handleLeaveWithoutRecalculation}
-                className="flex items-center justify-center gap-2 px-4 py-2.5 bg-orange-600 text-white rounded-lg hover:bg-orange-700 font-medium"
-              >
-                Leave Without Recalculation
-              </button>
-              <button
-                onClick={handleStayOnPage}
-                className="px-4 py-2.5 border border-slate-300 rounded-lg hover:bg-white font-medium"
-              >
-                Stay on This Page
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

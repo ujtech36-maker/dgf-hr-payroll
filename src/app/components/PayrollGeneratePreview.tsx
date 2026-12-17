@@ -85,15 +85,6 @@ export default function PayrollGeneratePreview({
                         <p className="font-medium text-slate-900 text-xs">{employee?.fullName || 'Unknown'}</p>
                         <p className="text-xs text-slate-500">{employee?.employeeNo || '-'}</p>
                       </div>
-                      {record.anomalies && record.anomalies.length > 0 && (
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {record.anomalies.map((anomaly, idx) => (
-                            <span key={idx} className="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
-                              {anomaly}
-                            </span>
-                          ))}
-                        </div>
-                      )}
                     </td>
                     <td className="px-3 py-3 text-xs text-slate-600">
                       <p className="font-medium text-slate-800">{record.projectName || project?.name || 'Unassigned'}</p>

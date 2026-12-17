@@ -239,9 +239,11 @@ export default function EmployeeManagement() {
     setSelectedEmployees(new Set());
   };
 
-  const handleSaveEmployee = (employeeData: Partial<Employee>) => {
+  const handleSaveEmployee = async (employeeData: Partial<Employee>) => {
     if (editingEmployee) {
-      updateEmployee(editingEmployee.id, employeeData);
+      if (!await updateEmployee(editingEmployee.id, employeeData)) {
+        throw new Error('Unable to update the employee in the database.');
+      }
       toast.success('Employee updated successfully.');
     } else {
       const newEmployee: Employee = {
@@ -249,7 +251,9 @@ export default function EmployeeManagement() {
         status: 'Active',
         ...employeeData as Employee,
       };
-      addEmployee(newEmployee);
+      if (!await addEmployee(newEmployee)) {
+        throw new Error('Unable to add the employee to the database.');
+      }
       toast.success('Employee added successfully.');
     }
     setShowForm(false);

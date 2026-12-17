@@ -119,7 +119,7 @@ export default function PayrollAdjustmentsModal({ employee, payroll, onSave, onC
                 type="checkbox"
                 id="uniformDeduction"
                 checked={uniformDeduction > 0}
-                onChange={(e) => setUniformDeduction(e.target.checked ? (settings.defaultUniformDeduction || 100) : 0)}
+                onChange={(e) => setUniformDeduction(e.target.checked ? (settings.defaultUniformDeduction ?? 100) : 0)}
                 className="mt-1 w-4 h-4 text-orange-600 rounded border-orange-300 focus:ring-orange-500"
               />
               <div>
@@ -127,7 +127,7 @@ export default function PayrollAdjustmentsModal({ employee, payroll, onSave, onC
                   Apply Default Uniform Deduction
                 </label>
                 <div className="text-sm font-semibold text-orange-700 mt-1">
-                  RM {(settings.defaultUniformDeduction || 100).toFixed(2)}
+                  RM {(settings.defaultUniformDeduction ?? 100).toFixed(2)}
                 </div>
                 <p className="text-xs text-slate-500 mt-1">
                   Deducted from net pay for uniform or equipment costs.

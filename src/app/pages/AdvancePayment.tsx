@@ -106,8 +106,8 @@ export default function AdvancePayment() {
   };
 
   const filteredEmployees = employees.filter(emp => {
-    // Exclude archived employees
-    if (emp.archivedDate) return false;
+    // Advances are only processed for current employees.
+    if (emp.status !== 'Active' || emp.archivedDate) return false;
     const query = searchTerm.trim().toLowerCase();
     const assignedBranch = branches.find(branch => branch.code === emp.branchCode);
     const matchesSearch = [emp.fullName, emp.employeeNo, emp.branchCode, emp.branch, assignedBranch?.name]
@@ -208,7 +208,7 @@ export default function AdvancePayment() {
         const employee = employees.find(e => e.id === adv.employeeId);
         if (!employee) return false;
         // CRITICAL: Exclude archived/deleted employees from history
-        if (employee.archivedDate) return false;
+        if (employee.status !== 'Active' || employee.archivedDate) return false;
         const query = historySearchTerm.trim().toLowerCase();
         const branch = branches.find(b => b.code === employee.branchCode);
         const matchesSearch = !query || [
@@ -266,8 +266,10 @@ export default function AdvancePayment() {
   useEffect(() => {
     if (!pendingPayrollUpdate) return;
     const timer = window.setTimeout(() => {
-      generatePayroll(pendingPayrollUpdate.month, pendingPayrollUpdate.branch);
       setPendingPayrollUpdate(null);
+      void generatePayroll(pendingPayrollUpdate.month, pendingPayrollUpdate.branch).catch(error => {
+        toast.error(error instanceof Error ? error.message : 'Unable to update payroll.');
+      });
     }, 0);
     return () => window.clearTimeout(timer);
   }, [advances, generatePayroll, pendingPayrollUpdate]);
@@ -820,8 +822,8 @@ export default function AdvancePayment() {
             <option value="Approved">Approved for Payment</option>
             <option value="Regeneration Needed">Regeneration Needed</option>
             <option value="Sent to Finance">Sent to Finance</option>
-            <option value="Paid">Paid</option>
-            <option value="Bank File Generated">Bank File Generated</option>
+            {/* <option value="Paid">Paid</option> */}
+            {/* <option value="Bank File Generated">Bank File Generated</option> */}
           </select>
         </div>
 
@@ -1170,7 +1172,7 @@ export default function AdvancePayment() {
               className="px-3 py-2 border border-slate-300 rounded-lg text-xs"
             >
               <option value="ALL">All Employees</option>
-              {employees.filter(emp => !emp.archivedDate).map((emp, index) => (
+              {employees.filter(emp => emp.status === 'Active' && !emp.archivedDate).map((emp, index) => (
                 <option key={`emp-${emp.id}-${index}`} value={emp.fullName}>{emp.fullName}</option>
               ))}
             </select>

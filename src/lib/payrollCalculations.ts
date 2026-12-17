@@ -1,4 +1,8 @@
-import { Employee, Attendance, Project, PayrollSettings } from '../app/context/PayrollContext';
+import type { Employee, Attendance, Project, PayrollSettings } from '../app/context/PayrollContext';
+
+export function calculateNetPay(grossPay: number, totalDeduction: number): number {
+  return Math.max(0, grossPay - totalDeduction);
+}
 
 /**
  * Helper to calculate statutory deductions from table data
@@ -132,7 +136,7 @@ export function calculatePayrollForEmployee(
   const skbbk = calculateStatutory(actualGross, settings.skbbkTableData);
 
   const totalDeduction = epf.employee + socso.employee + eis.employee + skbbk.employee + advanceAmount;
-  const netSalary = actualGross - totalDeduction;
+  const netSalary = calculateNetPay(actualGross, totalDeduction);
 
   return {
     gross: Math.round(actualGross * 100) / 100,

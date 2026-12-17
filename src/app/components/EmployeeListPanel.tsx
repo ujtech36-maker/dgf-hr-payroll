@@ -91,18 +91,15 @@ export default function EmployeeListPanel({
                 </button>
 
                 <div className="flex-1 min-w-0">
-                  <p className="font-medium text-slate-900 text-sm truncate">{employee.fullName}</p>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <p className="font-medium text-slate-900 text-sm truncate">{employee.fullName}</p>
+                    {renderEmployeeStatus && renderEmployeeStatus(employee)}
+                  </div>
                   <p className="text-xs text-slate-500">{employee.employeeNo} • {employee.branchCode}</p>
 
-                  {(renderEmployeeStatus || renderEmployeeSummary) && (
+                  {renderEmployeeSummary && (
                     <div className="mt-2">
-                      {renderEmployeeSummary ? (
-                        renderEmployeeSummary(employee)
-                      ) : renderEmployeeStatus ? (
-                        <div className="flex items-center justify-between">
-                          {renderEmployeeStatus(employee)}
-                        </div>
-                      ) : null}
+                      {renderEmployeeSummary(employee)}
                     </div>
                   )}
                 </div>
